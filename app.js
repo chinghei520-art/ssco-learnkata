@@ -31,11 +31,11 @@ const modePill = document.getElementById('modePill');
 const wrongTabLabel = document.getElementById('wrongTabLabel');
 const toastEl = document.getElementById('toast');
 
-function showToast(msg) {
+function showToast(msg, duration = 2600) {
   toastEl.textContent = msg;
   toastEl.classList.add('show');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => toastEl.classList.remove('show'), 2200);
+  showToast._t = setTimeout(() => toastEl.classList.remove('show'), duration);
 }
 
 function escapeHtml(str) {
@@ -325,7 +325,7 @@ function renderModuleDetail() {
         <table>
           <thead><tr>${mod.compareTable.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
           <tbody>
-            ${mod.compareTable.rows.map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('')}
+            ${mod.compareTable.rows.map((r) => `<tr>${(Array.isArray(r) ? r : r.cells || []).map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('')}
           </tbody>
         </table>
       </div>
@@ -712,7 +712,7 @@ function render() {
           showToast(`成功上傳 ${json.modules.length} 個單元！`);
           render();
         } catch (e) {
-          showToast('上傳失敗：' + (e.message || e));
+          showToast('上傳失敗：' + (e.message || e), 6000);
         }
       });
       return;

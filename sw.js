@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ssco-learnkata-v1';
+const CACHE_NAME = 'ssco-learnkata-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
