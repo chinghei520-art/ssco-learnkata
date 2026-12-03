@@ -180,7 +180,7 @@ function buildTrainerReport() {
     .map(([k, v]) => `${k}×${v}`);
 
   const lines = [
-    `[SSCO LearnKata 戰報 | ${formatHkt()} HKT]`,
+    `[WI Learning Tool 戰報 | ${formatHkt()} HKT]`,
     `題庫：${state.pack ? `${state.pack.packName} (${mods.length} 單元 / ${getAllMcqs().length} 題)` : '未載入'}`,
     `累計 MCQ：${state.progress.totalCorrect}/${state.progress.totalAttempts} (${acc}%)｜錯題本剩餘：${state.progress.wrongIds.length} 題`,
     `已過關 (≥80%)：${mastered.length ? mastered.map((m) => `${m.code}(${state.progress.modules[m.id].bestScore}/${state.progress.modules[m.id].total})`).join('、') : '未有'}`,

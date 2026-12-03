@@ -1,6 +1,6 @@
 {
-  "name": "SSCO LearnKata",
-  "short_name": "LearnKata",
+  "name": "WI Learning Tool",
+  "short_name": "WI Learning",
   "description": "SSCO 晉升備考：概念速覽卡、決策對比表與 Stage 1 MCQ 闖關",
   "start_url": "./index.html",
   "display": "standalone",
