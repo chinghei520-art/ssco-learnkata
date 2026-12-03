@@ -1,0 +1,27 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. 保留你原有 SSCO Vocab Type 生字 App 嘅同步路徑（唔影響現有生字 App！）
+    match /users/{userId}/attempts/{docId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+    match /users/{userId}/reviews/{docId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+    match /users/{userId}/sync/{docId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // 2. 新增 SSCO LearnKata 私有題庫與進度（鎖死只准 chinghei02@gmail.com 本人存取）
+    match /users/{userId}/learnkata_packs/{packId} {
+      allow read, write: if request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.email == 'chinghei02@gmail.com';
+    }
+    match /users/{userId}/learnkata_progress/{docId} {
+      allow read, write: if request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.email == 'chinghei02@gmail.com';
+    }
+  }
+}

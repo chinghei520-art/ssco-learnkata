@@ -1,0 +1,10 @@
+{
+  "name": "SSCO LearnKata",
+  "short_name": "LearnKata",
+  "description": "SSCO 晉升備考：概念速覽卡、決策對比表與 Stage 1 MCQ 闖關",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "orientation": "portrait"
+}

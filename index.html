@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="LearnKata" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>SSCO LearnKata — 概念速覽與 MCQ 闖關</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">LK</div>
+        <div>
+          <h1>SSCO LearnKata</h1>
+          <div class="brand-sub" id="packSubtitle">載入題庫中…</div>
+        </div>
+      </div>
+      <div class="mode-pill" id="modePill">本機 MVP</div>
+    </header>
+
+    <main id="appMain"></main>
+
+    <nav class="bottom-nav" aria-label="主選單">
+      <button class="nav-btn active" data-tab="roadmap">
+        <span class="ico">🗺️</span>
+        <span>路線圖</span>
+      </button>
+      <button class="nav-btn" data-tab="mixed">
+        <span class="ico">⚡</span>
+        <span>混合 MCQ</span>
+      </button>
+      <button class="nav-btn" data-tab="wrong">
+        <span class="ico">🎯</span>
+        <span id="wrongTabLabel">錯題本</span>
+      </button>
+      <button class="nav-btn" data-tab="report">
+        <span class="ico">📋</span>
+        <span>戰報/同步</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- Optional: copy firebase-config.example.js -> firebase-config.js for Private Google Auth mode -->
+  <script src="./firebase-config.js" onerror="window.FIREBASE_CONFIG=null"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
