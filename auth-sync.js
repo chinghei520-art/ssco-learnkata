@@ -21,8 +21,10 @@ export function loadLocalProgress() {
   return createEmptyProgress();
 }
 
-export function saveLocalProgress(progress) {
-  progress.updatedAt = new Date().toISOString();
+export function saveLocalProgress(progress, touchTimestamp = true) {
+  if (touchTimestamp) {
+    progress.updatedAt = new Date().toISOString();
+  }
   localStorage.setItem(STORAGE_PROGRESS_KEY, JSON.stringify(progress));
 }
 
@@ -34,7 +36,7 @@ export function createEmptyProgress() {
     totalAttempts: 0,
     totalCorrect: 0,
     history: [],       // recent sessions [{ at, label, score, total }]
-    updatedAt: new Date().toISOString()
+    updatedAt: ''      // empty until user actually answers or resets
   };
 }
 
@@ -111,22 +113,39 @@ export async function loadPack(user) {
   return { pack: null, source: 'empty-cloud' };
 }
 
-export async function syncProgressCloud(user, localProgress) {
+export async function syncProgressCloud(user, localProgress, opts = {}) {
   if (!isPrivateCloudConfigured() || !user) return localProgress;
+  const forceReset = Boolean(opts.forceReset);
   try {
     const { db, fsMod } = await ensureFirebase();
     const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_progress', 'state');
+
+    if (forceReset) {
+      await fsMod.setDoc(ref, localProgress);
+      return localProgress;
+    }
+
     const snap = await fsMod.getDoc(ref);
-    let merged = localProgress;
     if (snap.exists()) {
       const remote = snap.data();
-      if (remote.updatedAt && (!localProgress.updatedAt || remote.updatedAt > localProgress.updatedAt)) {
-        merged = remote;
-        saveLocalProgress(merged);
+      const localEmpty = !localProgress.updatedAt && !(localProgress.totalAttempts > 0);
+      const remoteNewer = Boolean(
+        remote.updatedAt && (!localProgress.updatedAt || remote.updatedAt > localProgress.updatedAt)
+      );
+      if (localEmpty || remoteNewer) {
+        saveLocalProgress(remote, false);
+        return remote;
+      }
+      if (localProgress.updatedAt === remote.updatedAt) {
+        return localProgress;
       }
     }
-    await fsMod.setDoc(ref, merged, { merge: true });
-    return merged;
+
+    // Only push to cloud if local actually has an updatedAt timestamp
+    if (localProgress.updatedAt) {
+      await fsMod.setDoc(ref, localProgress);
+    }
+    return localProgress;
   } catch (err) {
     console.warn('Cloud progress sync skipped (offline?):', err);
     return localProgress;

@@ -85,10 +85,10 @@ function updateNavUI() {
   wrongTabLabel.textContent = wc > 0 ? `錯題 (${wc})` : '錯題本';
 }
 
-function persistProgress() {
-  saveLocalProgress(state.progress);
+function persistProgress(opts = {}) {
+  saveLocalProgress(state.progress, true);
   if (state.user) {
-    syncProgressCloud(state.user, state.progress);
+    syncProgressCloud(state.user, state.progress, opts);
   }
 }
 
@@ -628,10 +628,10 @@ function renderReportTab() {
   });
 
   document.getElementById('btnResetProgress').addEventListener('click', () => {
-    if (!confirm('確定清除所有本機闖關紀錄同錯題本？')) return;
+    if (!confirm('確定清除所有本機及雲端闖關紀錄同錯題本？')) return;
     state.progress = createEmptyProgress();
-    persistProgress();
-    showToast('已重設進度');
+    persistProgress({ forceReset: true });
+    showToast('已重設進度並同步雲端');
     render();
   });
 
@@ -775,5 +775,13 @@ async function boot() {
     render();
   });
 }
+
+// Auto-pull latest cloud progress when switching back to the app on iPhone or Mac
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && state.user && !state.quiz) {
+    state.progress = await syncProgressCloud(state.user, state.progress);
+    render();
+  }
+});
 
 boot();
