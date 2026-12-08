@@ -1,6 +1,7 @@
 // speech.js
 // Shared read-aloud for 生字熱身 and 背句打字.
-// Uses the browser Web Speech API only (speechSynthesis). No network TTS.
+// Uses the browser Web Speech API only (speechSynthesis). No network TTS,
+// no pre-recorded audio. Voice quality still depends on what the device exposes.
 //
 // UX: one control. The first tap speaks. Tapping again while speech is
 // in progress stops it and does not restart. Changing card / chunk / tab
@@ -8,6 +9,30 @@
 
 const GLUE_PUNCT = /^[.,;:!?…'"“”‘’]+$/;
 const UNAVAILABLE_NOTE = '呢部瀏覽器未支援讀音（Speech）。請改用 Safari 或 Chrome。';
+
+/**
+ * Slightly under the browser default of 1 so short operational words
+ * stay distinct. 0.86 is a step slower than the previous 0.92 (less clipped)
+ * and still above ~0.8, where these voices start to drag.
+ * Pitch and volume stay at 1 — shifting either makes browser voices hollow
+ * or cartoonish.
+ */
+export const SPEAK_RATE = 0.86;
+
+/** Highest quality tier. Beats Premium in every English accent. */
+const NEURAL_MARK = /neural|natural|wave[\s-]?net|\bstudio\b|\bsiri\b/;
+/** Apple high-quality downloads. Beats a plain "Google …" voice in every accent. */
+const PREMIUM_MARK = /premium|enhanced/;
+/**
+ * Mac novelty voices. They are en-US, so without a penalty they tie with
+ * Samantha and win whenever the OS lists them first.
+ */
+const NOVELTY_NAMES = [
+  'albert', 'bad news', 'bahh', 'bells', 'boing', 'bubbles', 'cellos',
+  'deranged', 'fred', 'good news', 'grandma', 'grandpa', 'hysterical',
+  'jester', 'junior', 'kathy', 'organ', 'pipe organ', 'princess', 'ralph',
+  'superstar', 'trinoids', 'whisper', 'wobble', 'zarvox'
+];
 
 let generation = 0;
 let speaking = false;
@@ -74,17 +99,72 @@ export function buildFilledSentence(item) {
   return normalizeSpeakText(out);
 }
 
-/** Higher is better. Non-English voices score -1. Prefers en-US, then any English, then on-device. */
+function voiceHaystack(voice) {
+  return `${voice.name || ''} ${voice.voiceURI || ''}`.toLowerCase();
+}
+
+function isNoveltyVoice(voice) {
+  const name = String(voice.name || '').trim().toLowerCase();
+  if (name) {
+    return NOVELTY_NAMES.some((token) => name === token || name.startsWith(`${token} (`));
+  }
+  const tail = String(voice.voiceURI || '').toLowerCase().split(/[./]/).filter(Boolean).pop() || '';
+  return NOVELTY_NAMES.includes(tail);
+}
+
+/**
+ * Higher is better. Non-English voices score -1.
+ *
+ * Language, when quality is similar: en-US +50, bare "en" +20, en-GB +15,
+ * any other English +0, on a base of 10.
+ *
+ * Quality comes from the voice name and voiceURI (highest match only):
+ *   Neural / Natural / WaveNet / Studio / Siri   +160
+ *   Premium / Enhanced                            +100
+ *   Google                                        +24
+ *   Microsoft                                     +16
+ *
+ * localService is not scored. It used to add +8, which ranked every local
+ * en-US voice (Samantha, Alex, Microsoft David — often the flat ones)
+ * above remote "Google US English" (68 vs 60). On Chrome that remote voice
+ * is the more natural one. Apple Premium/Enhanced voices are local too;
+ * they win here because "premium" / "enhanced" is in the name or voiceURI
+ * (com.apple.voice.premium…), not because they are on-device.
+ *
+ * The tier gaps are wider than the accent gap (50), so a neural voice in
+ * any English accent beats a premium voice, and a premium voice beats Google.
+ * Google's +24 is under the en-US vs en-GB gap (35), so "Google UK English"
+ * does not replace a plain en-US voice such as Samantha.
+ *
+ * Penalties (super-compact, Eloquence, eSpeak / Pico / SVOX, Mac novelty
+ * names) never drop an English voice below 1. A device that only has basic
+ * or robotic voices still gets one, instead of falling through to the OS
+ * default (often Cantonese on these machines).
+ */
 export function rankEnglishVoice(voice) {
   if (!voice) return -1;
   const lang = String(voice.lang || '').toLowerCase().replace(/_/g, '-');
   if (!lang.startsWith('en')) return -1;
+
   let score = 10;
-  if (lang === 'en-us' || lang.startsWith('en-us')) score += 50;
+  if (lang.startsWith('en-us')) score += 50;
   else if (lang === 'en') score += 20;
   else if (lang.startsWith('en-gb')) score += 15;
-  if (voice.localService) score += 8;
-  return score;
+
+  const label = voiceHaystack(voice);
+  if (NEURAL_MARK.test(label)) score += 160;
+  else if (PREMIUM_MARK.test(label)) score += 100;
+  else if (label.includes('google')) score += 24;
+  else if (label.includes('microsoft')) score += 16;
+
+  if (label.includes('super-compact') || label.includes('supercompact')) score -= 20;
+  if (label.includes('eloquence')) score -= 20;
+  if (label.includes('espeak') || label.includes('festival') || label.includes('pico') || label.includes('svox')) {
+    score -= 40;
+  }
+  if (isNoveltyVoice(voice)) score -= 40;
+
+  return score > 0 ? score : 1;
 }
 
 export function pickEnglishVoice(voices) {
@@ -196,7 +276,7 @@ export function toggleSpeak(text) {
   } else {
     utterance.lang = 'en-US';
   }
-  utterance.rate = 0.92;
+  utterance.rate = SPEAK_RATE;
   utterance.pitch = 1;
   utterance.volume = 1;
 
