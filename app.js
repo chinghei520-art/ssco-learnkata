@@ -14,10 +14,19 @@ import {
   saveSentencePack,
   loadVocabItems,
   saveVocabItemsToCloud,
+  loadAiConfig,
+  saveAiConfig,
   syncProgressCloud,
   syncSentenceProgressCloud,
   uploadPackToMyFirestore
 } from './auth-sync.js';
+
+import {
+  DEFAULT_GEMINI_MODEL,
+  testGeminiConnection,
+  aiSplitAndPolishParagraph,
+  aiEvaluateSentenceAttempt
+} from './gemini-ai.js';
 
 import {
   DRILL_MODES,
@@ -51,6 +60,8 @@ const state = {
   sentencePack: { packVersion: '1.0.0', updatedAt: '', passages: [] },
   sentenceSource: '',
   vocabSource: '',
+  aiConfig: { apiKey: '', model: 'gemini-2.5-flash', updatedAt: '' },
+  aiBusy: false,
   user: null,
   progress: loadLocalProgress(),
   sentenceProg: loadLocalSentenceProgress(),
@@ -72,6 +83,7 @@ const state = {
     chunkIndex: 0,
     typed: '',
     result: null,
+    aiResult: null,
     peekActive: false
   }
 };
@@ -394,9 +406,12 @@ function renderSentencesTab() {
         <input class="custom-input" style="padding:9px 10px;font-size:13px;" id="inpPassCode" placeholder="編號（如 L1a 038）" value="${escapeHtml(state.composerDraft.code)}" />
         <input class="custom-input" style="padding:9px 10px;font-size:13px;" id="inpPassTitle" placeholder="標題（如 關鍵事故通報）" value="${escapeHtml(state.composerDraft.title)}" />
       </div>
-      <textarea class="custom-input" rows="4" id="inpPassRaw" placeholder="直接貼入你想背嘅整段英文（或每行一句）…">${escapeHtml(state.composerDraft.rawText)}</textarea>
-      <div style="display:flex;gap:8px;margin-top:8px;">
-        <button class="btn btn-secondary btn-sm" style="flex:1;" id="btnAutoSplit">🪄 自動執正筆誤並拆句預覽</button>
+      <textarea class="custom-input" rows="4" id="inpPassRaw" placeholder="直接貼入你想背嘅整段英文（甚至夾雜少少中文草稿都得）…">${escapeHtml(state.composerDraft.rawText)}</textarea>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+        <button class="btn btn-primary btn-sm" style="flex:1.3;" id="btnAiSplit" ${state.aiBusy ? 'disabled' : ''}>
+          ${state.aiBusy ? '⏳ AI 執文拆句中…' : '🤖 AI 執文＋拆句＋寫廣東話提示'}
+        </button>
+        <button class="btn btn-secondary btn-sm" style="flex:1;" id="btnAutoSplit" ${state.aiBusy ? 'disabled' : ''}>🪄 離線快速拆句</button>
       </div>
       ${state.composerDraft.appliedFixes.length ? `
         <div class="trap-box" style="margin-top:10px;">
@@ -546,6 +561,44 @@ function renderSentencesTab() {
     });
   }
 
+  const btnAiSplit = document.getElementById('btnAiSplit');
+  if (btnAiSplit) {
+    btnAiSplit.addEventListener('click', async () => {
+      syncComposerInputs();
+      if (!state.composerDraft.rawText.trim()) {
+        showToast('請先貼入英文段落');
+        return;
+      }
+      if (!state.aiConfig.apiKey) {
+        showToast('請先去「📋 戰報/雲」貼入 Gemini API Key，或先用旁邊「🪄 離線快速拆句」', 3800);
+        return;
+      }
+      state.aiBusy = true;
+      render();
+      try {
+        const res = await aiSplitAndPolishParagraph({
+          apiKey: state.aiConfig.apiKey,
+          model: state.aiConfig.model || DEFAULT_GEMINI_MODEL,
+          rawText: state.composerDraft.rawText
+        });
+        if (res.polishedFull) state.composerDraft.rawText = res.polishedFull;
+        if (!state.composerDraft.title.trim() && res.suggestedTitle) {
+          state.composerDraft.title = res.suggestedTitle;
+        }
+        state.composerDraft.appliedFixes = Array.isArray(res.appliedFixes) ? res.appliedFixes : [];
+        state.composerDraft.chunks = Array.isArray(res.chunks) && res.chunks.length
+          ? res.chunks
+          : splitParagraphIntoChunks(state.composerDraft.rawText);
+        showToast('🤖 AI 已執正英文並自動寫好每句廣東話提示！');
+      } catch (e) {
+        showToast(e.message || String(e), 4200);
+      } finally {
+        state.aiBusy = false;
+        render();
+      }
+    });
+  }
+
   appMain.querySelectorAll('.btn-del-chunk').forEach((btn) => {
     btn.addEventListener('click', () => {
       syncComposerInputs();
@@ -584,7 +637,7 @@ function renderSentencesTab() {
       state.composerOpen = false;
       state.composerDraft = { code: '', title: '', rawText: '', appliedFixes: [], chunks: [] };
       state.activePassageId = newPassage.id;
-      state.sentDrill = { mode: 'cloze', chunkIndex: 0, typed: '', result: null, peekActive: false };
+      state.sentDrill = { mode: 'cloze', chunkIndex: 0, typed: '', result: null, aiResult: null, peekActive: false };
       showToast('已儲存並同步到你嘅私有雲！');
       render();
     });
@@ -605,6 +658,7 @@ function renderSentencesTab() {
         chunkIndex: 0,
         typed: '',
         result: null,
+        aiResult: null,
         peekActive: false
       };
       render();
@@ -641,6 +695,25 @@ function renderSentenceDrillView(passages) {
   }
 
   const cueHtml = renderCueHtml(activeChunk.en, sd.mode, escapeHtml, sd.peekActive);
+
+  let aiFeedbackHtml = '';
+  if (sd.aiResult) {
+    const ar = sd.aiResult;
+    aiFeedbackHtml = `
+      <div class="feedback-box ${ar.passed ? 'ok' : 'bad'}" style="margin-top:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>🤖 AI 評核：${escapeHtml(ar.score)}／10（${ar.passed ? '✅ 意思過關' : '❌ 欠關鍵要點'}）</strong>
+        </div>
+        <div style="margin-top:6px;">${escapeHtml(ar.verdictZh || '')}</div>
+        ${Array.isArray(ar.grammarFixes) && ar.grammarFixes.length ? `
+          <ul style="margin:8px 0 0 0;padding-left:18px;font-size:12.5px;color:#fde68a;">
+            ${ar.grammarFixes.map((fx) => `<li>${escapeHtml(fx)}</li>`).join('')}
+          </ul>
+        ` : ''}
+        <div class="cite-line">官方參考句：${escapeHtml(activeChunk.en)}</div>
+      </div>
+    `;
+  }
 
   let feedbackHtml = '';
   if (sd.result) {
@@ -735,12 +808,16 @@ function renderSentenceDrillView(passages) {
         placeholder="喺度打出上面句英文（按 Enter 即時核對）…"
       >${escapeHtml(sd.typed)}</textarea>
 
-      <div style="display:flex;gap:8px;margin-top:10px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
         <button class="btn btn-secondary btn-sm" id="btnHintWord">💡 提示下一字</button>
         ${sd.mode !== 'shadow' ? `<button class="btn btn-secondary btn-sm" id="btnPeek2s">👀 偷睇 2 秒</button>` : ''}
-        <button class="btn btn-primary btn-sm" style="flex:1;" id="btnCheckSentence">核對呢句 ↵</button>
+        <button class="btn btn-secondary btn-sm" style="border-color:var(--purple);color:var(--purple);" id="btnAiEvalSentence" ${state.aiBusy ? 'disabled' : ''}>
+          ${state.aiBusy ? '⏳ AI 評分中…' : '🤖 AI 評意思'}
+        </button>
+        <button class="btn btn-primary btn-sm" style="flex:1;" id="btnCheckSentence">逐字核對 ↵</button>
       </div>
 
+      ${aiFeedbackHtml}
       ${feedbackHtml}
     </div>
   `;
@@ -784,6 +861,7 @@ function renderSentenceDrillView(passages) {
       sd.chunkIndex = Number(btn.dataset.cidx);
       sd.typed = '';
       sd.result = null;
+      sd.aiResult = null;
       sd.peekActive = false;
       render();
     });
@@ -845,6 +923,7 @@ function renderSentenceDrillView(passages) {
     }
     const res = gradeTypedSentence(activeChunk.en, sd.typed);
     sd.result = res;
+    sd.aiResult = null;
     if (res.passed) {
       recordChunkPass(state.sentenceProg, passage.id, sd.chunkIndex, sd.mode, isFull, passage.chunks.length);
       persistSentenceProgress();
@@ -852,11 +931,49 @@ function renderSentenceDrillView(passages) {
     render();
   });
 
+  const btnAiEval = document.getElementById('btnAiEvalSentence');
+  if (btnAiEval) {
+    btnAiEval.addEventListener('click', async () => {
+      sd.typed = inputEl ? inputEl.value : sd.typed;
+      if (!sd.typed.trim()) {
+        showToast('請先輸入你嘅英文作答');
+        return;
+      }
+      if (!state.aiConfig.apiKey) {
+        showToast('請先去「📋 戰報/雲」貼入 Gemini API Key 即可啟用 AI 評意思！', 3600);
+        return;
+      }
+      state.aiBusy = true;
+      render();
+      try {
+        const aiRes = await aiEvaluateSentenceAttempt({
+          apiKey: state.aiConfig.apiKey,
+          model: state.aiConfig.model || DEFAULT_GEMINI_MODEL,
+          targetEn: activeChunk.en,
+          targetZh: activeChunk.zh,
+          studentTyped: sd.typed
+        });
+        sd.aiResult = aiRes;
+        sd.result = null;
+        if (aiRes && aiRes.passed) {
+          recordChunkPass(state.sentenceProg, passage.id, sd.chunkIndex, sd.mode, isFull, passage.chunks.length);
+          persistSentenceProgress();
+        }
+      } catch (e) {
+        showToast(e.message || String(e), 4200);
+      } finally {
+        state.aiBusy = false;
+        render();
+      }
+    });
+  }
+
   const btnRetry = document.getElementById('btnRetryChunk');
   if (btnRetry) {
     btnRetry.addEventListener('click', () => {
       sd.typed = '';
       sd.result = null;
+      sd.aiResult = null;
       render();
     });
   }
@@ -870,6 +987,7 @@ function renderSentenceDrillView(passages) {
       }
       sd.typed = '';
       sd.result = null;
+      sd.aiResult = null;
       render();
     });
   }
@@ -880,6 +998,7 @@ function renderSentenceDrillView(passages) {
       sd.chunkIndex += 1;
       sd.typed = '';
       sd.result = null;
+      sd.aiResult = null;
       render();
     });
   }
@@ -890,6 +1009,7 @@ function renderSentenceDrillView(passages) {
       sd.chunkIndex = -1;
       sd.typed = '';
       sd.result = null;
+      sd.aiResult = null;
       render();
     });
   }
@@ -1203,6 +1323,35 @@ async function renderReportTab() {
     </div>
 
     <div class="hero-card">
+      <p class="hero-title">🤖 Gemini AI 私密金鑰設定（手機電腦自動共用）</p>
+      <p class="hero-desc" style="margin-bottom:10px;">
+        條 Key <strong>絕對唔會放上 GitHub</strong>，只存喺你個人鎖死嘅 Firestore（<code>chinghei02@gmail.com</code> 專屬）。貼一次之後，手機登入同一個 Google 帳號就會自動啟用「AI 執文拆句寫廣東話提示」同「AI 評意思」！
+      </p>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <input
+          type="password"
+          class="custom-input"
+          id="inpGeminiKey"
+          style="padding:9px 11px;font-size:13px;"
+          placeholder="貼入 AIza... 開頭嘅 Gemini API Key"
+          value="${escapeHtml(state.aiConfig.apiKey || '')}"
+        />
+        <div style="display:flex;gap:8px;">
+          <select class="custom-input" id="selGeminiModel" style="padding:8px 10px;font-size:12.5px;flex:1;">
+            <option value="gemini-2.5-flash" ${(state.aiConfig.model || DEFAULT_GEMINI_MODEL) === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash（推薦：快兼超平）</option>
+            <option value="gemini-2.5-flash-lite" ${state.aiConfig.model === 'gemini-2.5-flash-lite' ? 'selected' : ''}>gemini-2.5-flash-lite（極速最慳）</option>
+            <option value="gemini-2.5-pro" ${state.aiConfig.model === 'gemini-2.5-pro' ? 'selected' : ''}>gemini-2.5-pro（深度批改）</option>
+          </select>
+          <button class="btn btn-primary btn-sm" style="width:auto;padding:8px 14px;" id="btnSaveAiKey">💾 儲存同步</button>
+          <button class="btn btn-secondary btn-sm" id="btnTestAiKey">🧪 測試</button>
+        </div>
+        <div style="font-size:11.5px;color:${state.aiConfig.apiKey ? 'var(--emerald)' : 'var(--muted)'};">
+          狀態：${state.aiConfig.apiKey ? `✅ 已設定金鑰（尾四碼 …${escapeHtml(state.aiConfig.apiKey.slice(-4))}｜模型：${escapeHtml(state.aiConfig.model || DEFAULT_GEMINI_MODEL)}）` : '未設定金鑰'}
+        </div>
+      </div>
+    </div>
+
+    <div class="hero-card">
       <p class="hero-title">🔒 私有雲端合併與詞庫同步狀態</p>
       <p class="hero-desc" style="margin-bottom:12px;">
         ${cloudEnabled
@@ -1266,6 +1415,38 @@ async function renderReportTab() {
     showToast('已重設 MCQ 及背句進度（生字紀錄完好保留）');
     render();
   });
+
+  const btnSaveKey = document.getElementById('btnSaveAiKey');
+  if (btnSaveKey) {
+    btnSaveKey.addEventListener('click', async () => {
+      const apiKey = document.getElementById('inpGeminiKey').value.trim();
+      const model = document.getElementById('selGeminiModel').value;
+      state.aiConfig = await saveAiConfig(state.user, { apiKey, model });
+      showToast(apiKey ? '✅ 已儲存金鑰並私密同步上雲端！' : '已清除金鑰');
+      render();
+    });
+  }
+
+  const btnTestKey = document.getElementById('btnTestAiKey');
+  if (btnTestKey) {
+    btnTestKey.addEventListener('click', async () => {
+      const apiKey = document.getElementById('inpGeminiKey').value.trim();
+      const model = document.getElementById('selGeminiModel').value;
+      if (!apiKey) {
+        showToast('請先貼入 API Key');
+        return;
+      }
+      showToast('⏳ 正在測試 Gemini API 連線…');
+      try {
+        state.aiConfig = await saveAiConfig(state.user, { apiKey, model });
+        const res = await testGeminiConnection(apiKey, model);
+        showToast(`🎉 連線成功！${(res && res.greeting) || 'Gemini AI 已就緒'}`, 3500);
+        render();
+      } catch (e) {
+        showToast('❌ ' + (e.message || e), 4500);
+      }
+    });
+  }
 
   const btnSync = document.getElementById('btnSyncNow');
   if (btnSync) {
@@ -1474,13 +1655,15 @@ async function boot() {
   await watchAuthState(async (user) => {
     state.user = user;
     try {
-      const [packRes, sentRes, vocabRes] = await Promise.all([
+      const [packRes, sentRes, vocabRes, aiCfg] = await Promise.all([
         loadPack(user),
         loadSentencePack(user),
-        loadVocabItems(user)
+        loadVocabItems(user),
+        loadAiConfig(user)
       ]);
       state.pack = packRes.pack;
       state.packSource = packRes.source;
+      state.aiConfig = aiCfg;
       if (sentRes.sentencePack) {
         state.sentencePack = sentRes.sentencePack;
         state.sentenceSource = sentRes.source;

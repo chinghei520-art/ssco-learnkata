@@ -361,3 +361,54 @@ export async function saveVocabItemsToCloud(user, items) {
     items
   });
 }
+
+
+const STORAGE_AI_CONFIG_KEY = 'ssco-learnkata-ai-cfg-v1';
+
+export async function loadAiConfig(user) {
+  let localCfg = { apiKey: '', model: 'gemini-2.5-flash', updatedAt: '' };
+  try {
+    const raw = localStorage.getItem(STORAGE_AI_CONFIG_KEY);
+    if (raw) localCfg = { ...localCfg, ...JSON.parse(raw) };
+  } catch (_) {}
+
+  if (!isPrivateCloudConfigured() || !user) return localCfg;
+
+  try {
+    const { db, fsMod } = await ensureFirebase();
+    const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_progress', 'ai_config');
+    const snap = await fsMod.getDoc(ref);
+    if (snap.exists()) {
+      const remote = snap.data() || {};
+      if (remote.updatedAt && (!localCfg.updatedAt || remote.updatedAt >= localCfg.updatedAt)) {
+        const merged = {
+          apiKey: remote.apiKey || '',
+          model: remote.model || 'gemini-2.5-flash',
+          updatedAt: remote.updatedAt || ''
+        };
+        localStorage.setItem(STORAGE_AI_CONFIG_KEY, JSON.stringify(merged));
+        return merged;
+      }
+    }
+    if (localCfg.apiKey && localCfg.updatedAt) {
+      await fsMod.setDoc(ref, localCfg);
+    }
+  } catch (err) {
+    console.warn('AI config cloud sync skipped:', err);
+  }
+  return localCfg;
+}
+
+export async function saveAiConfig(user, { apiKey, model = 'gemini-2.5-flash' }) {
+  const payload = {
+    apiKey: String(apiKey || '').trim(),
+    model: String(model || 'gemini-2.5-flash').trim(),
+    updatedAt: new Date().toISOString()
+  };
+  localStorage.setItem(STORAGE_AI_CONFIG_KEY, JSON.stringify(payload));
+  if (!isPrivateCloudConfigured() || !user) return payload;
+  const { db, fsMod } = await ensureFirebase();
+  const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_progress', 'ai_config');
+  await fsMod.setDoc(ref, payload);
+  return payload;
+}
