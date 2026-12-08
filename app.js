@@ -50,6 +50,8 @@ import {
   renderVocabTab
 } from './vocab-tab.js';
 
+import { mountSpeakButton, preparePracticeSpeech, speakControlHtml } from './speech.js';
+
 const LETTERS = ['A', 'B', 'C', 'D'];
 
 const state = {
@@ -393,6 +395,8 @@ function renderSentencesTab() {
     return;
   }
 
+  preparePracticeSpeech(null);
+
   const masteredCount = passages.filter((p) => getPassageMasterySummary(p, state.sentenceProg).key === 'mastered').length;
   const categories = ['all', ...new Set(passages.map((p) => p.category || '自訂句子'))];
   const filtered = passages.filter((p) => state.sentCatFilter === 'all' || (p.category || '自訂句子') === state.sentCatFilter);
@@ -684,6 +688,7 @@ function renderSentenceDrillView(passages) {
         en: passage.chunks.map((c) => c.en).join(' ')
       }
     : passage.chunks[sd.chunkIndex] || passage.chunks[0];
+  preparePracticeSpeech(activeChunk.en || '');
 
   const rec = (state.sentenceProg.passages && state.sentenceProg.passages[passage.id]) || { masteredChunks: {} };
   const targetTokens = tokenizeSentence(activeChunk.en);
@@ -796,6 +801,7 @@ function renderSentenceDrillView(passages) {
       </div>
 
       <div style="font-size:13.5px;font-weight:700;color:#fde68a;">🎯 意思提示：${escapeHtml(activeChunk.zh)}</div>
+      ${speakControlHtml({ buttonId: 'btnSentenceSpeak', noteId: 'sentenceSpeakNote' })}
       <div class="cue-box" id="cueBoxEl">${cueHtml}</div>
 
       <textarea
@@ -825,6 +831,11 @@ function renderSentenceDrillView(passages) {
 
   const inputEl = document.getElementById('sentenceTypeInput');
   const counterEl = document.getElementById('liveWordCounter');
+
+  mountSpeakButton(document.getElementById('btnSentenceSpeak'), {
+    getText: () => activeChunk.en || '',
+    noteEl: document.getElementById('sentenceSpeakNote')
+  });
 
   if (inputEl && !sd.result) {
     inputEl.focus();
@@ -1553,6 +1564,7 @@ function render() {
   updateNavUI();
 
   if (isPrivateCloudConfigured() && !state.user) {
+    preparePracticeSpeech(null);
     modePill.textContent = '私有鎖定';
     modePill.classList.add('private');
     packSubtitle.textContent = '請先登入 Google 帳戶';
@@ -1561,6 +1573,7 @@ function render() {
   }
 
   if (!state.pack && (state.tab === 'roadmap' || state.tab === 'mixed')) {
+    preparePracticeSpeech(null);
     if (isPrivateCloudConfigured() && state.user && state.packSource === 'empty-cloud') {
       appMain.innerHTML = `
         <div class="auth-gate">
@@ -1605,6 +1618,7 @@ function render() {
   }
 
   if (state.activeModuleId) {
+    preparePracticeSpeech(null);
     renderModuleDetail();
     return;
   }
@@ -1624,10 +1638,13 @@ function render() {
   } else if (state.tab === 'sentences') {
     renderSentencesTab();
   } else if (state.tab === 'roadmap') {
+    preparePracticeSpeech(null);
     renderRoadmap();
   } else if (state.tab === 'mixed') {
+    preparePracticeSpeech(null);
     renderMixedAndWrongTab();
   } else {
+    preparePracticeSpeech(null);
     renderReportTab();
   }
 }

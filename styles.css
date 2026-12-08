@@ -921,3 +921,45 @@ tr:last-child td {
   background: rgba(244, 63, 94, 0.18);
   color: #fda4af;
 }
+
+/* Read-aloud (Web Speech) — shared by 生字熱身 and 背句打字 */
+.speak-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px 0;
+}
+
+.btn-speak {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  font-size: 15px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+}
+
+.btn-speak.is-speaking {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.65);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+}
+
+.btn-speak:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-speak:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.speak-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--amber);
+}

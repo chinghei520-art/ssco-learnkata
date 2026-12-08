@@ -4,6 +4,8 @@
 // 100% 保留並實時同步 /users/{uid}/attempts、/users/{uid}/reviews 及 /users/{uid}/sync/state（1,138+ 筆歷史零流失），
 // 並輸出與舊版完全一致嘅「# SSCO Vocab 進度報告 (v2.3)」供 SSCO Trainer 解析。
 
+import { buildFilledSentence, mountSpeakButton, preparePracticeSpeech, speakControlHtml } from './speech.js';
+
 const LOG_KEY = 'ssco-vocab-attempt-log-v1';
 const UNIT_PREF_KEY = 'ssco-vocab-show-units-v1';
 const REPORT_WRONG_CAP = 20;
@@ -472,6 +474,7 @@ function resetCardFlags() {
 
 export async function renderVocabTab({ container, escapeHtml, showToast, onRefreshAppbot }) {
   if (!vocabItems.length) {
+    preparePracticeSpeech(null);
     container.innerHTML = `
       <div class="empty-state">
         <div style="font-size:32px;margin-bottom:8px;">🔤</div>
@@ -494,6 +497,8 @@ export async function renderVocabTab({ container, escapeHtml, showToast, onRefre
     renderVocabDoneScreen({ container, escapeHtml, showToast });
     return;
   }
+
+  preparePracticeSpeech(null);
 
   // Home view
   const view = await getScheduleSummaryView();
@@ -771,6 +776,8 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
   }
 
   const item = vocabItems[vs.order[vs.index]];
+  const speakText = buildFilledSentence(item);
+  preparePracticeSpeech(speakText);
   const progressPct = Math.round(((vs.index + (vs.awaitingNext ? 1 : 0)) / vs.order.length) * 100);
   const blankWordObj = item.words[item.blankIndex] || {};
 
@@ -791,9 +798,11 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
         <span style="font-size:11.5px;color:var(--muted);">${escapeHtml((item.answers[0] || '').length)} 個字母</span>
       </div>
 
-      <p style="font-size:16px;font-weight:700;margin:0 0 14px 0;color:#fde68a;line-height:1.5;">
+      <p style="font-size:16px;font-weight:700;margin:0 0 12px 0;color:#fde68a;line-height:1.5;">
         ${escapeHtml(item.zh)}
       </p>
+
+      ${speakControlHtml({ buttonId: 'btnVocabSpeak', noteId: 'vocabSpeakNote' })}
 
       <div class="vocab-sentence" id="vocabSentenceBox"></div>
 
@@ -820,6 +829,11 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
       ` : ''}
     </div>
   `;
+
+  mountSpeakButton(document.getElementById('btnVocabSpeak'), {
+    getText: () => speakText,
+    noteEl: document.getElementById('vocabSpeakNote')
+  });
 
   // Build sentence & letter cells
   const sentBox = document.getElementById('vocabSentenceBox');
@@ -1049,6 +1063,7 @@ function advanceCard({ container, escapeHtml, showToast }) {
 }
 
 function renderVocabDoneScreen({ container, escapeHtml, showToast }) {
+  preparePracticeSpeech(null);
   const st = getVocabTodayStats();
   container.innerHTML = `
     <div class="hero-card" style="text-align:center;padding:24px 16px;">
