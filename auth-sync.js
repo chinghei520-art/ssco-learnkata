@@ -1,13 +1,15 @@
 // auth-sync.js
 // 雙模式架構：
-// 1. 本機 MVP 模式（未設 window.FIREBASE_CONFIG）：直接載入本機 ./data/pack-mvp.json，進度存 localStorage。
+// 1. 本機 MVP 模式（未設 window.FIREBASE_CONFIG）：直接載入本機 ./data/pack-mvp.json 及 ./data/sentences-pack.json，進度存 localStorage。
 // 2. 私有 Google 登入鎖死模式（已設 window.FIREBASE_CONFIG）：
-//    - 公開網頁不含任何 MTR 題庫檔！
-//    - 必須用允許嘅 Google 帳戶登入先從 Firestore users/{uid}/learnkata_packs/mvp 拉取題庫並快取到本機（離線搭車都玩到）。
-//    - 進度同步到 Firestore users/{uid}/learnkata_progress/state。
+//    - 公開網頁不含任何 MTR 題庫或句庫檔！
+//    - 必須用允許嘅 Google 帳戶登入先從 Firestore users/{uid}/learnkata_packs/{mvp|sentences} 拉取並快取到本機（離線搭車都玩到）。
+//    - 進度同步到 Firestore users/{uid}/learnkata_progress/{state|sentences}。
 
 const STORAGE_PROGRESS_KEY = 'ssco-learnkata-progress-v1';
 const STORAGE_CACHED_PACK_KEY = 'ssco-learnkata-pack-cache-v1';
+const STORAGE_SENTENCE_PACK_KEY = 'ssco-learnkata-sentences-pack-v1';
+const STORAGE_SENTENCE_PROG_KEY = 'ssco-learnkata-sentences-prog-v1';
 
 export function isPrivateCloudConfigured() {
   return Boolean(window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey);
@@ -38,6 +40,30 @@ export function createEmptyProgress() {
     history: [],       // recent sessions [{ at, label, score, total }]
     updatedAt: ''      // empty until user actually answers or resets
   };
+}
+
+export function createEmptySentenceProgress() {
+  return {
+    passages: {},      // { [passageId]: { masteredChunks: { [idx]: bestMode }, fullBlindPassed: bool, attempts: 0, lastAt: '' } }
+    totalChunksTyped: 0,
+    totalBlindExact: 0,
+    updatedAt: ''
+  };
+}
+
+export function loadLocalSentenceProgress() {
+  try {
+    const raw = localStorage.getItem(STORAGE_SENTENCE_PROG_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (_) {}
+  return createEmptySentenceProgress();
+}
+
+export function saveLocalSentenceProgress(prog, touchTimestamp = true) {
+  if (touchTimestamp) {
+    prog.updatedAt = new Date().toISOString();
+  }
+  localStorage.setItem(STORAGE_SENTENCE_PROG_KEY, JSON.stringify(prog));
 }
 
 let firebaseCtx = null;
@@ -113,6 +139,71 @@ export async function loadPack(user) {
   return { pack: null, source: 'empty-cloud' };
 }
 
+export async function loadSentencePack(user) {
+  if (!isPrivateCloudConfigured()) {
+    try {
+      const cached = localStorage.getItem(STORAGE_SENTENCE_PACK_KEY);
+      if (cached) return { sentencePack: JSON.parse(cached), source: 'local-cache' };
+    } catch (_) {}
+    try {
+      const resp = await fetch('./data/sentences-pack.json', { cache: 'no-store' });
+      if (resp.ok) {
+        const pack = await resp.json();
+        localStorage.setItem(STORAGE_SENTENCE_PACK_KEY, JSON.stringify(pack));
+        return { sentencePack: pack, source: 'local-file' };
+      }
+    } catch (_) {}
+    return { sentencePack: { packVersion: '1.0.0', updatedAt: '', passages: [] }, source: 'empty-local' };
+  }
+
+  if (!user) return { sentencePack: null, source: 'auth-required' };
+
+  try {
+    const { db, fsMod } = await ensureFirebase();
+    const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_packs', 'sentences');
+    const snap = await fsMod.getDoc(ref);
+    if (snap.exists()) {
+      const remotePack = snap.data();
+      // Check if local cache has newer user-added passages while offline
+      let finalPack = remotePack;
+      try {
+        const cachedRaw = localStorage.getItem(STORAGE_SENTENCE_PACK_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached.updatedAt && (!remotePack.updatedAt || cached.updatedAt > remotePack.updatedAt)) {
+            finalPack = cached;
+            await fsMod.setDoc(ref, finalPack);
+          }
+        }
+      } catch (_) {}
+      localStorage.setItem(STORAGE_SENTENCE_PACK_KEY, JSON.stringify(finalPack));
+      return { sentencePack: finalPack, source: 'firestore' };
+    }
+  } catch (err) {
+    console.warn('Firestore sentence pack fetch failed, checking cache:', err);
+  }
+
+  try {
+    const cached = localStorage.getItem(STORAGE_SENTENCE_PACK_KEY);
+    if (cached) return { sentencePack: JSON.parse(cached), source: 'offline-cache' };
+  } catch (_) {}
+
+  return { sentencePack: { packVersion: '1.0.0', updatedAt: '', passages: [] }, source: 'empty-cloud' };
+}
+
+export async function saveSentencePack(user, sentencePack) {
+  sentencePack.updatedAt = new Date().toISOString();
+  localStorage.setItem(STORAGE_SENTENCE_PACK_KEY, JSON.stringify(sentencePack));
+  if (!isPrivateCloudConfigured() || !user) return;
+  try {
+    const { db, fsMod } = await ensureFirebase();
+    const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_packs', 'sentences');
+    await fsMod.setDoc(ref, sentencePack);
+  } catch (err) {
+    console.warn('Failed to push sentence pack to Firestore (cached locally):', err);
+  }
+}
+
 export async function syncProgressCloud(user, localProgress, opts = {}) {
   if (!isPrivateCloudConfigured() || !user) return localProgress;
   const forceReset = Boolean(opts.forceReset);
@@ -141,7 +232,6 @@ export async function syncProgressCloud(user, localProgress, opts = {}) {
       }
     }
 
-    // Only push to cloud if local actually has an updatedAt timestamp
     if (localProgress.updatedAt) {
       await fsMod.setDoc(ref, localProgress);
     }
@@ -149,6 +239,44 @@ export async function syncProgressCloud(user, localProgress, opts = {}) {
   } catch (err) {
     console.warn('Cloud progress sync skipped (offline?):', err);
     return localProgress;
+  }
+}
+
+export async function syncSentenceProgressCloud(user, localProg, opts = {}) {
+  if (!isPrivateCloudConfigured() || !user) return localProg;
+  const forceReset = Boolean(opts.forceReset);
+  try {
+    const { db, fsMod } = await ensureFirebase();
+    const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_progress', 'sentences');
+
+    if (forceReset) {
+      await fsMod.setDoc(ref, localProg);
+      return localProg;
+    }
+
+    const snap = await fsMod.getDoc(ref);
+    if (snap.exists()) {
+      const remote = snap.data();
+      const localEmpty = !localProg.updatedAt && !(localProg.totalChunksTyped > 0);
+      const remoteNewer = Boolean(
+        remote.updatedAt && (!localProg.updatedAt || remote.updatedAt > localProg.updatedAt)
+      );
+      if (localEmpty || remoteNewer) {
+        saveLocalSentenceProgress(remote, false);
+        return remote;
+      }
+      if (localProg.updatedAt === remote.updatedAt) {
+        return localProg;
+      }
+    }
+
+    if (localProg.updatedAt) {
+      await fsMod.setDoc(ref, localProg);
+    }
+    return localProg;
+  } catch (err) {
+    console.warn('Cloud sentence progress sync skipped:', err);
+    return localProg;
   }
 }
 
