@@ -852,74 +852,134 @@ tr:last-child td {
 }
 
 
-/* Vocab FSRS Letter-Cell Blank UI */
+/* Vocab answer blank — one underline per letter, inline in the sentence.
+   Same slot model as ssco-vocab-type (.letter-slot / .letter-cell):
+   fixed width so the underline does not drift as you type. */
 .vocab-sentence {
+  container-type: inline-size;
   background: #080d1a;
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 14px;
+  padding: 14px 12px 16px;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 7px 6px;
-  line-height: 1.8;
+  align-items: flex-end;
+  gap: 0.35rem 0.45rem;
+  line-height: 1.25;
   font-size: 16px;
 }
 
 .vocab-word {
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.25;
+  padding-bottom: 0.12rem;
 }
 
 .vocab-letter-row {
   display: inline-flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-end;
+  column-gap: 0.55em;
+  row-gap: 0.4em;
+  max-width: 100%;
+  cursor: text;
+  touch-action: manipulation;
 }
 
 .vocab-letter-word {
   display: inline-flex;
-  gap: 3px;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 0.12em;
+}
+
+.vocab-letter-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  width: 1.15em;
+  min-width: 1.15em;
+  flex: 0 0 1.15em;
+  box-sizing: border-box;
 }
 
 .vocab-punct {
-  color: var(--primary);
-  font-weight: 800;
-  padding: 0 2px;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 0.7em;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-weight: 700;
+  padding-bottom: 0.12rem;
 }
 
 .vocab-cell {
-  width: 26px;
-  height: 34px;
-  border-radius: 7px;
-  border: 1.5px solid rgba(56, 189, 248, 0.45);
-  background: #111b30;
-  color: #f8fafc;
-  font-size: 16px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 3px solid rgba(255, 255, 255, 0.85);
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--text);
+  caret-color: #7dd3fc;
+  font: inherit;
   font-weight: 700;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  text-align: center;
+  font-variant-ligatures: none;
+  width: 100%;
+  min-width: 0;
+  height: 1.35em;
+  margin: 0;
   padding: 0;
+  text-align: center;
+  text-transform: none;
+  line-height: 1.2;
+  outline: none;
+  box-sizing: border-box;
 }
 
 .vocab-cell:focus {
   outline: none;
-  border-color: var(--primary);
-  background: rgba(56, 189, 248, 0.16);
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+  border-bottom-color: #7dd3fc;
+  background: transparent;
+  box-shadow: none;
+}
+
+.vocab-cell:disabled {
+  opacity: 1;
+  cursor: default;
+  -webkit-text-fill-color: currentColor;
 }
 
 .vocab-cell.ok {
-  border-color: var(--emerald);
-  background: rgba(16, 185, 129, 0.18);
-  color: #6ee7b7;
+  border-bottom-color: #4ade80;
+  background: transparent;
+  color: #4ade80;
+  -webkit-text-fill-color: #4ade80;
 }
 
 .vocab-cell.bad {
-  border-color: var(--rose);
-  background: rgba(244, 63, 94, 0.18);
-  color: #fda4af;
+  border-bottom-color: #fbbf24;
+  background: transparent;
+  color: #fbbf24;
+  -webkit-text-fill-color: #fbbf24;
+}
+
+/* Longest single answer token is 13 letters. Shrink slots only when the
+   sentence box cannot hold that run at the default underline width. */
+@container (max-width: 270px) {
+  .vocab-letter-slot {
+    width: 1em;
+    min-width: 1em;
+    flex-basis: 1em;
+  }
+
+  .vocab-letter-word {
+    gap: 0.06em;
+  }
 }
 
 /* Read-aloud (Web Speech) — shared by 生字熱身 and 背句打字 */
