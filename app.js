@@ -23,6 +23,7 @@ import {
 
 import {
   DEFAULT_GEMINI_MODEL,
+  normalizeModel,
   testGeminiConnection,
   aiSplitAndPolishParagraph,
   aiEvaluateSentenceAttempt
@@ -60,7 +61,7 @@ const state = {
   sentencePack: { packVersion: '1.0.0', updatedAt: '', passages: [] },
   sentenceSource: '',
   vocabSource: '',
-  aiConfig: { apiKey: '', model: 'gemini-2.5-flash', updatedAt: '' },
+  aiConfig: { apiKey: '', model: DEFAULT_GEMINI_MODEL, updatedAt: '' },
   aiBusy: false,
   user: null,
   progress: loadLocalProgress(),
@@ -1337,16 +1338,23 @@ async function renderReportTab() {
           value="${escapeHtml(state.aiConfig.apiKey || '')}"
         />
         <div style="display:flex;gap:8px;">
-          <select class="custom-input" id="selGeminiModel" style="padding:8px 10px;font-size:12.5px;flex:1;">
-            <option value="gemini-2.5-flash" ${(state.aiConfig.model || DEFAULT_GEMINI_MODEL) === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash（推薦：快兼超平）</option>
-            <option value="gemini-2.5-flash-lite" ${state.aiConfig.model === 'gemini-2.5-flash-lite' ? 'selected' : ''}>gemini-2.5-flash-lite（極速最慳）</option>
-            <option value="gemini-2.5-pro" ${state.aiConfig.model === 'gemini-2.5-pro' ? 'selected' : ''}>gemini-2.5-pro（深度批改）</option>
-          </select>
+          <input
+            class="custom-input"
+            id="selGeminiModel"
+            list="geminiModelList"
+            style="padding:8px 10px;font-size:12.5px;flex:1;min-width:0;"
+            placeholder="模型名稱"
+            value="${escapeHtml(normalizeModel(state.aiConfig.model))}"
+          />
+          <datalist id="geminiModelList">
+            <option value="gemini-3.5-flash-lite"></option>
+            <option value="gemini-3.5-flash"></option>
+          </datalist>
           <button class="btn btn-primary btn-sm" style="width:auto;padding:8px 14px;" id="btnSaveAiKey">💾 儲存同步</button>
           <button class="btn btn-secondary btn-sm" id="btnTestAiKey">🧪 測試</button>
         </div>
         <div style="font-size:11.5px;color:${state.aiConfig.apiKey ? 'var(--emerald)' : 'var(--muted)'};">
-          狀態：${state.aiConfig.apiKey ? `✅ 已設定金鑰（尾四碼 …${escapeHtml(state.aiConfig.apiKey.slice(-4))}｜模型：${escapeHtml(state.aiConfig.model || DEFAULT_GEMINI_MODEL)}）` : '未設定金鑰'}
+          狀態：${state.aiConfig.apiKey ? `✅ 已設定金鑰（尾四碼 …${escapeHtml(state.aiConfig.apiKey.slice(-4))}｜模型：${escapeHtml(normalizeModel(state.aiConfig.model))}）` : '未設定金鑰'}
         </div>
       </div>
     </div>
@@ -1663,7 +1671,7 @@ async function boot() {
       ]);
       state.pack = packRes.pack;
       state.packSource = packRes.source;
-      state.aiConfig = aiCfg;
+      state.aiConfig = { ...aiCfg, model: normalizeModel(aiCfg.model) };
       if (sentRes.sentencePack) {
         state.sentencePack = sentRes.sentencePack;
         state.sentenceSource = sentRes.source;

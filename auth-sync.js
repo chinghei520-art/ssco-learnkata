@@ -366,7 +366,7 @@ export async function saveVocabItemsToCloud(user, items) {
 const STORAGE_AI_CONFIG_KEY = 'ssco-learnkata-ai-cfg-v1';
 
 export async function loadAiConfig(user) {
-  let localCfg = { apiKey: '', model: 'gemini-2.5-flash', updatedAt: '' };
+  let localCfg = { apiKey: '', model: 'gemini-3.5-flash-lite', updatedAt: '' };
   try {
     const raw = localStorage.getItem(STORAGE_AI_CONFIG_KEY);
     if (raw) localCfg = { ...localCfg, ...JSON.parse(raw) };
@@ -383,7 +383,7 @@ export async function loadAiConfig(user) {
       if (remote.updatedAt && (!localCfg.updatedAt || remote.updatedAt >= localCfg.updatedAt)) {
         const merged = {
           apiKey: remote.apiKey || '',
-          model: remote.model || 'gemini-2.5-flash',
+          model: remote.model || 'gemini-3.5-flash-lite',
           updatedAt: remote.updatedAt || ''
         };
         localStorage.setItem(STORAGE_AI_CONFIG_KEY, JSON.stringify(merged));
@@ -399,10 +399,10 @@ export async function loadAiConfig(user) {
   return localCfg;
 }
 
-export async function saveAiConfig(user, { apiKey, model = 'gemini-2.5-flash' }) {
+export async function saveAiConfig(user, { apiKey, model = 'gemini-3.5-flash-lite' }) {
   const payload = {
     apiKey: String(apiKey || '').trim(),
-    model: String(model || 'gemini-2.5-flash').trim(),
+    model: String(model || 'gemini-3.5-flash-lite').trim(),
     updatedAt: new Date().toISOString()
   };
   localStorage.setItem(STORAGE_AI_CONFIG_KEY, JSON.stringify(payload));

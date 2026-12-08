@@ -1,7 +1,14 @@
 // gemini-ai.js
 // 直接從瀏覽器呼叫 Google Gemini REST API（Key 只存於 chinghei02@gmail.com 專屬鎖死 Firestore 及本機，絕不入 GitHub 源碼）
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+// 舊設定（gemini-2.5-*、gemini-2.0-*、gemini-1.5-*）對新用戶已停用，自動轉用預設模型
+export function normalizeModel(model) {
+  const m = String(model || '').trim();
+  if (!m || /^gemini-(1\.5|2\.0|2\.5)/.test(m)) return DEFAULT_GEMINI_MODEL;
+  return m;
+}
 
 async function callGeminiJson({ apiKey, model = DEFAULT_GEMINI_MODEL, systemInstruction, userPrompt }) {
   const key = String(apiKey || '').trim();
@@ -21,10 +28,13 @@ async function callGeminiJson({ apiKey, model = DEFAULT_GEMINI_MODEL, systemInst
       }
     ],
     generationConfig: {
-      temperature: 0.2,
       responseMimeType: 'application/json'
     }
   };
+  // Gemini 3.x 會忽略／可能拒絕自訂取樣參數，只喺舊模型才傳 temperature
+  if (!/^gemini-3/.test(model)) {
+    body.generationConfig.temperature = 0.2;
+  }
 
   const resp = await fetch(url, {
     method: 'POST',
@@ -35,7 +45,10 @@ async function callGeminiJson({ apiKey, model = DEFAULT_GEMINI_MODEL, systemInst
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
-    throw new Error(`Gemini API 錯誤：${msg}`);
+    const hint = /no longer available|not found|404/i.test(msg)
+      ? '（呢個模型已停用或唔存在，請喺「📋 戰報/雲」改用其他模型名稱）'
+      : '';
+    throw new Error(`Gemini API 錯誤：${msg}${hint}`);
   }
 
   const text =
