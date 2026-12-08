@@ -70,12 +70,13 @@ let firebaseCtx = null;
 
 async function ensureFirebase() {
   if (firebaseCtx) return firebaseCtx;
-  const [{ initializeApp }, authMod, fsMod] = await Promise.all([
-    import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js'),
-    import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'),
-    import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js')
+  const [appMod, authMod, fsMod] = await Promise.all([
+    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js'),
+    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js'),
+    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js')
   ]);
-  const app = initializeApp(window.FIREBASE_CONFIG);
+  const apps = appMod.getApps();
+  const app = apps.length ? apps[0] : appMod.initializeApp(window.FIREBASE_CONFIG);
   const auth = authMod.getAuth(app);
   const db = fsMod.getFirestore(app);
   firebaseCtx = { auth, db, authMod, fsMod };
@@ -288,4 +289,75 @@ export async function uploadPackToMyFirestore(user, packObject) {
   const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_packs', 'mvp');
   await fsMod.setDoc(ref, packObject);
   localStorage.setItem(STORAGE_CACHED_PACK_KEY, JSON.stringify(packObject));
+}
+
+
+const STORAGE_VOCAB_ITEMS_KEY = 'ssco-vocab-items-v1';
+
+export async function loadVocabItems(user) {
+  // 1. Try live upstream Appbot vocab.json (same origin on GitHub Pages) or local ./data/vocab.json
+  const urls = isPrivateCloudConfigured()
+    ? ['https://chinghei520-art.github.io/ssco-vocab-type/vocab.json']
+    : ['./data/vocab.json', 'https://chinghei520-art.github.io/ssco-vocab-type/vocab.json'];
+
+  for (const u of urls) {
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 3500);
+      const resp = await fetch(u, { cache: 'no-cache', signal: ctl.signal });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const items = await resp.json();
+        if (Array.isArray(items) && items.length > 0) {
+          localStorage.setItem(STORAGE_VOCAB_ITEMS_KEY, JSON.stringify(items));
+          if (isPrivateCloudConfigured() && user) {
+            saveVocabItemsToCloud(user, items).catch(() => {});
+          }
+          return { items, source: u.startsWith('http') ? 'appbot-live' : 'local-file' };
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 2. Try private Firestore backup
+  if (isPrivateCloudConfigured() && user) {
+    try {
+      const { db, fsMod } = await ensureFirebase();
+      const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_packs', 'vocab');
+      const snap = await fsMod.getDoc(ref);
+      if (snap.exists()) {
+        const data = snap.data();
+        if (data && Array.isArray(data.items) && data.items.length) {
+          localStorage.setItem(STORAGE_VOCAB_ITEMS_KEY, JSON.stringify(data.items));
+          return { items: data.items, source: 'firestore' };
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 3. Offline localStorage fallback
+  try {
+    const raw = localStorage.getItem(STORAGE_VOCAB_ITEMS_KEY);
+    if (raw) {
+      const items = JSON.parse(raw);
+      if (Array.isArray(items) && items.length) {
+        return { items, source: 'offline-cache' };
+      }
+    }
+  } catch (_) {}
+
+  return { items: [], source: 'empty' };
+}
+
+export async function saveVocabItemsToCloud(user, items) {
+  if (!Array.isArray(items) || !items.length) return;
+  localStorage.setItem(STORAGE_VOCAB_ITEMS_KEY, JSON.stringify(items));
+  if (!isPrivateCloudConfigured() || !user) return;
+  const { db, fsMod } = await ensureFirebase();
+  const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_packs', 'vocab');
+  await fsMod.setDoc(ref, {
+    updatedAt: new Date().toISOString(),
+    count: items.length,
+    items
+  });
 }

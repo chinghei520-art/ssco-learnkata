@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-HK">
+<html lang="zh-HK" data-app-ver="2.3">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="WI Learning Tool" />
   <meta name="theme-color" content="#0b1120" />
-  <title>WI Learning Tool — 概念速覽與 MCQ 闖關</title>
+  <title>WI Learning Tool — 生字 FSRS · 背句 · WI MCQ 一站式備戰</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -15,33 +15,33 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-badge">WI</div>
+        <div class="brand-badge">S20</div>
         <div>
           <h1>WI Learning Tool</h1>
-          <div class="brand-sub" id="packSubtitle">載入題庫中…</div>
+          <div class="brand-sub" id="packSubtitle">載入雲端資料中…</div>
         </div>
       </div>
-      <div class="mode-pill" id="modePill">本機 MVP</div>
+      <div class="mode-pill" id="modePill">私有雲</div>
     </header>
 
     <main id="appMain"></main>
 
     <nav class="bottom-nav" aria-label="主選單">
-      <button class="nav-btn active" data-tab="roadmap">
-        <span class="ico">🗺️</span>
-        <span>路線圖</span>
+      <button class="nav-btn active" data-tab="vocab">
+        <span class="ico">🔤</span>
+        <span>生字熱身</span>
       </button>
       <button class="nav-btn" data-tab="sentences">
         <span class="ico">✍️</span>
         <span>背句打字</span>
       </button>
+      <button class="nav-btn" data-tab="roadmap">
+        <span class="ico">🗺️</span>
+        <span>WI 路線</span>
+      </button>
       <button class="nav-btn" data-tab="mixed">
         <span class="ico">⚡</span>
-        <span>混合MC</span>
-      </button>
-      <button class="nav-btn" data-tab="wrong">
-        <span class="ico">🎯</span>
-        <span id="wrongTabLabel">錯題本</span>
+        <span id="wrongTabLabel">抽測/錯題</span>
       </button>
       <button class="nav-btn" data-tab="report">
         <span class="ico">📋</span>
@@ -52,8 +52,14 @@
 
   <div class="toast" id="toast"></div>
 
-  <!-- Optional: copy firebase-config.example.js -> firebase-config.js for Private Google Auth mode -->
+  <!-- Firebase public web config (shared with ssco-vocab-type) -->
   <script src="./firebase-config.js" onerror="window.FIREBASE_CONFIG=null"></script>
+  <!-- Vendored FSRS-6 & lossless ssco-vocab-type sync engine -->
+  <script src="./vendor/ts-fsrs-6.0.0.umd.js"></script>
+  <script src="./scheduler.js"></script>
+  <script src="./progress-view.js"></script>
+  <script src="./firebase-sync.js"></script>
+  <script src="./history-sync.js"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

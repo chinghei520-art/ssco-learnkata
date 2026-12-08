@@ -10,3 +10,4 @@ window.FIREBASE_CONFIG = {
   messagingSenderId: "824416630235",
   appId: "1:824416630235:web:dcb6ea98d5262a10daa3fe"
 };
+window.SSCO_FIREBASE_CONFIG = window.FIREBASE_CONFIG;

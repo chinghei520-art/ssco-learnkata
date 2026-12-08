@@ -12,6 +12,8 @@ import {
   loadPack,
   loadSentencePack,
   saveSentencePack,
+  loadVocabItems,
+  saveVocabItemsToCloud,
   syncProgressCloud,
   syncSentenceProgressCloud,
   uploadPackToMyFirestore
@@ -29,15 +31,26 @@ import {
   recordChunkPass
 } from './sentences.js';
 
+import {
+  initVocabEngine,
+  setVocabItems,
+  getVocabItems,
+  getVocabTodayStats,
+  buildVocabV23Report,
+  renderVocabTab
+} from './vocab-tab.js';
+
 const LETTERS = ['A', 'B', 'C', 'D'];
 
 const state = {
-  tab: 'roadmap',           // roadmap | sentences | mixed | wrong | report
+  tab: 'vocab',             // vocab | sentences | roadmap | mixed | report
+  mixedSubTab: 'mix',       // mix | wrong
   trackFilter: 'all',       // all | A | B | todo
   pack: null,
   packSource: '',
   sentencePack: { packVersion: '1.0.0', updatedAt: '', passages: [] },
   sentenceSource: '',
+  vocabSource: '',
   user: null,
   progress: loadLocalProgress(),
   sentenceProg: loadLocalSentenceProgress(),
@@ -51,14 +64,14 @@ const state = {
     title: '',
     rawText: '',
     appliedFixes: [],
-    chunks: []              // [{ zh, en }]
+    chunks: []
   },
   activePassageId: null,
   sentDrill: {
-    mode: 'cloze',          // shadow | cloze | initial | blind
-    chunkIndex: 0,          // 0..n-1, or -1 for full paragraph
+    mode: 'cloze',
+    chunkIndex: 0,
     typed: '',
-    result: null,           // gradeTypedSentence output
+    result: null,
     peekActive: false
   }
 };
@@ -121,7 +134,7 @@ function updateNavUI() {
     btn.classList.toggle('active', isActive);
   });
   const wc = state.progress.wrongIds.length;
-  wrongTabLabel.textContent = wc > 0 ? `錯題(${wc})` : '錯題本';
+  wrongTabLabel.textContent = wc > 0 ? `抽測(${wc})` : '抽測/錯題';
 }
 
 function persistProgress(opts = {}) {
@@ -225,10 +238,12 @@ function buildTrainerReport() {
 
   const passages = (state.sentencePack && state.sentencePack.passages) || [];
   const sentMastered = passages.filter((p) => getPassageMasterySummary(p, state.sentenceProg).key === 'mastered');
+  const vst = getVocabTodayStats();
 
   const lines = [
     `[WI Learning Tool 戰報 | ${formatHkt()} HKT]`,
-    `題庫：${state.pack ? `${state.pack.packName} (${mods.length} 單元 / ${getAllMcqs().length} 題)` : '未載入'}`,
+    `生字 FSRS：今日 ${vst.correct}/${vst.total} (${vst.rate}%)｜合併歷史 ${vst.allCount} 筆｜現役 ${getVocabItems().length} 卡`,
+    `WI 題庫：${state.pack ? `${state.pack.packName} (${mods.length} 單元 / ${getAllMcqs().length} 題)` : '未載入'}`,
     `累計 MCQ：${state.progress.totalCorrect}/${state.progress.totalAttempts} (${acc}%)｜錯題本剩餘：${state.progress.wrongIds.length} 題`,
     `已過關 (≥80%)：${mastered.length ? mastered.map((m) => `${m.code}(${state.progress.modules[m.id].bestScore}/${state.progress.modules[m.id].total})`).join('、') : '未有'}`,
     `進行中：${inProg.length ? inProg.map((m) => `${m.code}(${state.progress.modules[m.id].bestScore}/${state.progress.modules[m.id].total})`).join('、') : '無'}`,
@@ -243,9 +258,9 @@ function renderAuthGate() {
   appMain.innerHTML = `
     <div class="auth-gate">
       <div style="font-size:36px;margin-bottom:8px;">🔒</div>
-      <h2 style="margin:0 0 8px 0;font-size:18px;">私有題庫與句庫已鎖定</h2>
+      <h2 style="margin:0 0 8px 0;font-size:18px;">私有生字、句庫與 WI 題庫已鎖定</h2>
       <p style="font-size:13px;color:var(--muted);margin:0 0 18px 0;">
-        為保障港鐵內部手冊／WI 保密，本頁不含任何公開文字。請登入授權 Google 帳戶下載並快取私有題庫與背句庫。
+        登入授權 Google 帳戶後，將自動同步你全部 1,138+ 筆生字 FSRS 紀錄、背句打字庫及私有 WI MCQ 題庫。
       </p>
       <button class="btn btn-primary" id="btnGoogleSignIn">使用 Google 帳戶登入</button>
     </div>
@@ -253,7 +268,7 @@ function renderAuthGate() {
   document.getElementById('btnGoogleSignIn').addEventListener('click', async () => {
     try {
       await signInWithGoogle();
-      showToast('登入成功，正在載入私有資料…');
+      showToast('登入成功，正在合併雲端紀錄…');
     } catch (e) {
       showToast('登入失敗：' + (e.message || e));
     }
@@ -520,7 +535,6 @@ function renderSentencesTab() {
         return;
       }
       const { cleaned, applied } = autoProofreadMtrText(state.composerDraft.rawText);
-      // Preserve manual line breaks if user entered multiple lines
       const hasMultiLines = state.composerDraft.rawText.trim().includes('\n');
       const sourceForSplit = hasMultiLines
         ? state.composerDraft.rawText.split('\n').map((l) => autoProofreadMtrText(l).cleaned).filter(Boolean).join('\n')
@@ -619,7 +633,6 @@ function renderSentenceDrillView(passages) {
   const rec = (state.sentenceProg.passages && state.sentenceProg.passages[passage.id]) || { masteredChunks: {} };
   const targetTokens = tokenizeSentence(activeChunk.en);
 
-  // Compute live matched word count
   const liveTokens = tokenizeSentence(sd.typed);
   let liveMatched = 0;
   for (let i = 0; i < Math.min(targetTokens.length, liveTokens.length); i++) {
@@ -1070,12 +1083,12 @@ function bindQuizEvents() {
   }
 }
 
-function renderMixedTab() {
-  if (state.quiz && state.quiz.mode === 'mixed') {
+function renderMixedAndWrongTab() {
+  if (state.quiz && (state.quiz.mode === 'mixed' || state.quiz.mode === 'wrong')) {
     appMain.innerHTML = `
       <div class="back-row">
-        <button class="btn btn-secondary btn-sm" id="btnAbortMixed">← 結束小測</button>
-        <span style="font-size:12px;color:var(--muted);">Stage 1 混合模擬</span>
+        <button class="btn btn-secondary btn-sm" id="btnAbortMixed">← 返回</button>
+        <span style="font-size:12px;color:var(--muted);">${state.quiz.mode === 'wrong' ? '答啱即清出錯題本' : 'Stage 1 混合模擬'}</span>
       </div>
       ${renderQuizMarkup()}
     `;
@@ -1088,103 +1101,119 @@ function renderMixedTab() {
   }
 
   const all = getAllMcqs();
-  appMain.innerHTML = `
-    <div class="hero-card">
-      <p class="hero-title">⚡ Stage 1 跨單元混合 MCQ 抽測</p>
-      <p class="hero-desc">隨機打亂全部 ${state.pack.modules.length} 個單元，專練跨程序辨別力，防止分支撈亂。</p>
-      <div style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">
-        <button class="btn btn-primary" id="btnStartMix8">開始 8 題速測（約 4 分鐘）</button>
-        <button class="btn btn-secondary" id="btnStartMixAll">全庫 ${all.length} 題大抽測</button>
-      </div>
-    </div>
-  `;
-
-  const shuffle = (arr) => [...arr].sort(() => Math.random() - 0.5);
-  document.getElementById('btnStartMix8').addEventListener('click', () => {
-    startQuiz({ mode: 'mixed', title: '跨單元 8 題混合 MCQ', items: shuffle(all).slice(0, 8) });
-  });
-  document.getElementById('btnStartMixAll').addEventListener('click', () => {
-    startQuiz({ mode: 'mixed', title: `全庫 ${all.length} 題混合 MCQ`, items: shuffle(all) });
-  });
-}
-
-function renderWrongTab() {
-  if (state.quiz && state.quiz.mode === 'wrong') {
-    appMain.innerHTML = `
-      <div class="back-row">
-        <button class="btn btn-secondary btn-sm" id="btnAbortWrong">← 返回錯題本</button>
-        <span style="font-size:12px;color:var(--muted);">答啱即清出錯題本</span>
-      </div>
-      ${renderQuizMarkup()}
-    `;
-    document.getElementById('btnAbortWrong').addEventListener('click', () => {
-      state.quiz = null;
-      render();
-    });
-    bindQuizEvents();
-    return;
-  }
-
-  const all = getAllMcqs();
   const wrongItems = all.filter((q) => state.progress.wrongIds.includes(q.id));
 
-  if (!wrongItems.length) {
-    appMain.innerHTML = `
-      <div class="empty-state">
-        <div style="font-size:34px;margin-bottom:8px;">✨</div>
-        <strong style="color:var(--text);">錯題本已清空！</strong>
-        <p style="margin:6px 0 0 0;">繼續去路線圖開新單元、去「✍️ 背句打字」練熟常用句塊，或者做混合 MCQ 抽測。</p>
-      </div>
-    `;
-    return;
-  }
-
-  appMain.innerHTML = `
-    <div class="hero-card">
-      <p class="hero-title">🎯 錯題清倉（${wrongItems.length} 題待清）</p>
-      <p class="hero-desc">喺呢度答啱一次就會自動移出錯題本；答錯會繼續留低直至掌握。</p>
-      <button class="btn btn-primary" style="margin-top:14px;" id="btnClearWrong">即時重練全部 ${wrongItems.length} 條錯題 →</button>
-    </div>
-    <div class="roadmap-list">
-      ${wrongItems.map((q) => `
-        <div class="concept-card" style="margin:0;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-            <span class="node-code">${escapeHtml(q.moduleCode)}</span>
-            <span class="trap-pill">${escapeHtml(q.trapType || '錯題')}</span>
-          </div>
-          <div style="font-size:13.5px;">${escapeHtml(q.question)}</div>
-        </div>
-      `).join('')}
+  const subHeader = `
+    <div class="stepper">
+      <button class="step-tab ${state.mixedSubTab === 'mix' ? 'active' : ''}" id="btnSubMix">⚡ 混合 MCQ 抽測</button>
+      <button class="step-tab ${state.mixedSubTab === 'wrong' ? 'active' : ''}" id="btnSubWrong">🎯 MCQ 錯題本 (${wrongItems.length})</button>
     </div>
   `;
 
-  document.getElementById('btnClearWrong').addEventListener('click', () => {
-    startQuiz({ mode: 'wrong', title: '錯題清倉重練', items: wrongItems });
+  if (state.mixedSubTab === 'wrong') {
+    appMain.innerHTML = `
+      ${subHeader}
+      ${!wrongItems.length ? `
+        <div class="empty-state">
+          <div style="font-size:34px;margin-bottom:8px;">✨</div>
+          <strong style="color:var(--text);">MCQ 錯題本已清空！</strong>
+          <p style="margin:6px 0 0 0;">繼續去 WI 路線開新單元，或者做一次混合 MCQ 抽測。</p>
+        </div>
+      ` : `
+        <div class="hero-card">
+          <p class="hero-title">🎯 MCQ 錯題清倉（${wrongItems.length} 題待清）</p>
+          <p class="hero-desc">喺呢度答啱一次就會自動移出錯題本；答錯會繼續留低直至掌握。</p>
+          <button class="btn btn-primary" style="margin-top:14px;" id="btnClearWrong">即時重練全部 ${wrongItems.length} 條錯題 →</button>
+        </div>
+        <div class="roadmap-list">
+          ${wrongItems.map((q) => `
+            <div class="concept-card" style="margin:0;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span class="node-code">${escapeHtml(q.moduleCode)}</span>
+                <span class="trap-pill">${escapeHtml(q.trapType || '錯題')}</span>
+              </div>
+              <div style="font-size:13.5px;">${escapeHtml(q.question)}</div>
+            </div>
+          `).join('')}
+        </div>
+      `}
+    `;
+  } else {
+    appMain.innerHTML = `
+      ${subHeader}
+      <div class="hero-card">
+        <p class="hero-title">⚡ Stage 1 跨單元混合 MCQ 抽測</p>
+        <p class="hero-desc">隨機打亂全部 ${state.pack.modules.length} 個單元，專練跨程序辨別力，防止分支撈亂。</p>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-top:16px;">
+          <button class="btn btn-primary" id="btnStartMix8">開始 8 題速測（約 4 分鐘）</button>
+          <button class="btn btn-secondary" id="btnStartMixAll">全庫 ${all.length} 題大抽測</button>
+        </div>
+      </div>
+    `;
+  }
+
+  document.getElementById('btnSubMix').addEventListener('click', () => {
+    state.mixedSubTab = 'mix';
+    render();
   });
+  document.getElementById('btnSubWrong').addEventListener('click', () => {
+    state.mixedSubTab = 'wrong';
+    render();
+  });
+
+  const shuffle = (arr) => [...arr].sort(() => Math.random() - 0.5);
+  const btn8 = document.getElementById('btnStartMix8');
+  if (btn8) {
+    btn8.addEventListener('click', () => {
+      startQuiz({ mode: 'mixed', title: '跨單元 8 題混合 MCQ', items: shuffle(all).slice(0, 8) });
+    });
+  }
+  const btnAll = document.getElementById('btnStartMixAll');
+  if (btnAll) {
+    btnAll.addEventListener('click', () => {
+      startQuiz({ mode: 'mixed', title: `全庫 ${all.length} 題混合 MCQ`, items: shuffle(all) });
+    });
+  }
+  const btnClr = document.getElementById('btnClearWrong');
+  if (btnClr) {
+    btnClr.addEventListener('click', () => {
+      startQuiz({ mode: 'wrong', title: '錯題清倉重練', items: wrongItems });
+    });
+  }
 }
 
-function renderReportTab() {
+async function renderReportTab() {
   const reportText = buildTrainerReport();
+  const vocabReportText = await buildVocabV23Report();
   const cloudEnabled = isPrivateCloudConfigured();
 
   appMain.innerHTML = `
     <div class="hero-card">
-      <p class="hero-title">📋 一鍵複製戰報貼給 SSCO Trainer</p>
-      <p class="hero-desc">做完 MCQ 或背句打字後，撳下面複製貼入對話，進度自動接軌。</p>
-      <textarea class="report-box" id="reportArea" readonly>${escapeHtml(reportText)}</textarea>
-      <button class="btn btn-primary" id="btnCopyReport">複製戰報</button>
+      <p class="hero-title">🔤 生字 App v2.3 進度報告（原裝格式直貼 Trainer）</p>
+      <p class="hero-desc">100% 同舊版生字 App 一致（含 Google 帳戶合併總筆數、延遲獨立拼寫率、今日錯題及各單元正確率）。</p>
+      <textarea class="report-box" id="vocabReportArea" readonly>${escapeHtml(vocabReportText)}</textarea>
+      <button class="btn btn-primary" id="btnCopyVocabReportTab">複製生字 v2.3 報告</button>
     </div>
 
     <div class="hero-card">
-      <p class="hero-title">🔒 私有 Google 登入與離線快取狀態</p>
+      <p class="hero-title">📋 WI Learning Tool 綜合戰報（MCQ ＋ 背句打字）</p>
+      <p class="hero-desc">做完 WI MCQ 闖關或背句打字後可複製貼入對話。</p>
+      <textarea class="report-box" id="reportArea" readonly>${escapeHtml(reportText)}</textarea>
+      <button class="btn btn-secondary" style="width:100%;" id="btnCopyReport">複製綜合戰報</button>
+    </div>
+
+    <div class="hero-card">
+      <p class="hero-title">🔒 私有雲端合併與詞庫同步狀態</p>
       <p class="hero-desc" style="margin-bottom:12px;">
         ${cloudEnabled
-          ? (state.user ? `已登入：${escapeHtml(state.user.email)}（MCQ 來源：${escapeHtml(state.packSource)}｜句庫：${(state.sentencePack && state.sentencePack.passages ? state.sentencePack.passages.length : 0)} 段，支援離線使用）` : '未登入私有帳戶')
-          : '現正使用「本機 MVP 模式」（直接讀取本機題庫與句庫）。'}
+          ? (state.user
+              ? `已登入：${escapeHtml(state.user.email)}｜生字庫：${getVocabItems().length} 卡（${escapeHtml(state.vocabSource)}）｜MCQ：${escapeHtml(state.packSource)}｜背句庫：${(state.sentencePack && state.sentencePack.passages ? state.sentencePack.passages.length : 0)} 段`
+              : '未登入私有帳戶')
+          : '現正使用「本機 MVP 模式」。'}
       </p>
       <div style="display:flex;flex-wrap:wrap;gap:8px;">
         ${cloudEnabled && state.user ? `
-          <button class="btn btn-secondary btn-sm" id="btnSyncNow">立即同步雲端</button>
+          <button class="btn btn-secondary btn-sm" id="btnSyncNow">🔄 立即同步雲端＋最新詞庫</button>
           <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
             上傳 MCQ 題庫 JSON
             <input type="file" id="packFileInput" accept=".json,application/json" style="display:none;" />
@@ -1193,45 +1222,66 @@ function renderReportTab() {
             上傳背句庫 JSON
             <input type="file" id="sentPackFileInput" accept=".json,application/json" style="display:none;" />
           </label>
+          <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+            匯入生字 vocab.json
+            <input type="file" id="vocabFileInput" accept=".json,application/json" style="display:none;" />
+          </label>
           <button class="btn btn-danger btn-sm" id="btnSignOut">登出</button>
         ` : ''}
-        <button class="btn btn-danger btn-sm" id="btnResetProgress">重設進度</button>
+        <button class="btn btn-danger btn-sm" id="btnResetProgress">重設 MCQ/背句進度</button>
       </div>
     </div>
   `;
 
+  document.getElementById('btnCopyVocabReportTab').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(vocabReportText);
+      showToast('已複製生字 v2.3 報告！');
+    } catch {
+      const ta = document.getElementById('vocabReportArea');
+      ta.select();
+      document.execCommand('copy');
+      showToast('已複製生字 v2.3 報告！');
+    }
+  });
+
   document.getElementById('btnCopyReport').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(reportText);
-      showToast('已複製戰報！');
+      showToast('已複製綜合戰報！');
     } catch {
       const ta = document.getElementById('reportArea');
       ta.select();
       document.execCommand('copy');
-      showToast('已複製戰報！');
+      showToast('已複製綜合戰報！');
     }
   });
 
   document.getElementById('btnResetProgress').addEventListener('click', () => {
-    if (!confirm('確定清除所有 MCQ 及背句打字進度？（你貼入嘅自訂句子唔會被刪除）')) return;
+    if (!confirm('確定重設 WI MCQ 及背句打字進度？（注：你嘅 1,138+ 筆生字歷史紀錄同自訂句子唔會被刪除！）')) return;
     state.progress = createEmptyProgress();
     state.sentenceProg = createEmptySentenceProgress();
     persistProgress({ forceReset: true });
     persistSentenceProgress({ forceReset: true });
-    showToast('已重設進度並同步雲端');
+    showToast('已重設 MCQ 及背句進度（生字紀錄完好保留）');
     render();
   });
 
   const btnSync = document.getElementById('btnSyncNow');
   if (btnSync) {
     btnSync.addEventListener('click', async () => {
-      const [{ sentencePack }] = await Promise.all([
-        loadSentencePack(state.user)
+      const [sentRes, vocabRes] = await Promise.all([
+        loadSentencePack(state.user),
+        loadVocabItems(state.user)
       ]);
-      if (sentencePack) state.sentencePack = sentencePack;
+      if (sentRes.sentencePack) state.sentencePack = sentRes.sentencePack;
+      if (vocabRes.items.length) {
+        setVocabItems(vocabRes.items);
+        state.vocabSource = vocabRes.source;
+      }
       state.progress = await syncProgressCloud(state.user, state.progress);
       state.sentenceProg = await syncSentenceProgressCloud(state.user, state.sentenceProg);
-      showToast('已同雲端同步');
+      showToast(`同步完成！生字庫共 ${getVocabItems().length} 題`);
       render();
     });
   }
@@ -1242,13 +1292,12 @@ function renderReportTab() {
       const file = ev.target.files && ev.target.files[0];
       if (!file) return;
       try {
-        const text = await file.text();
-        const json = JSON.parse(text);
-        if (!Array.isArray(json.modules)) throw new Error('JSON 格式唔正確（缺少 modules）');
+        const json = JSON.parse(await file.text());
+        if (!Array.isArray(json.modules)) throw new Error('缺少 modules');
         await uploadPackToMyFirestore(state.user, json);
         state.pack = json;
         state.packSource = 'firestore';
-        showToast(`已安全上傳 ${json.modules.length} 個 MCQ 單元至私有雲！`);
+        showToast(`已上傳 ${json.modules.length} 個 MCQ 單元！`);
         render();
       } catch (e) {
         showToast('上傳失敗：' + (e.message || e));
@@ -1262,10 +1311,8 @@ function renderReportTab() {
       const file = ev.target.files && ev.target.files[0];
       if (!file) return;
       try {
-        const text = await file.text();
-        const json = JSON.parse(text);
-        if (!Array.isArray(json.passages)) throw new Error('句庫 JSON 格式唔正確（缺少 passages）');
-        // Keep any existing custom passages created by user!
+        const json = JSON.parse(await file.text());
+        if (!Array.isArray(json.passages)) throw new Error('缺少 passages');
         const customExisting = ((state.sentencePack && state.sentencePack.passages) || []).filter((p) => p.isCustom);
         const newIds = new Set(json.passages.map((p) => p.id));
         const mergedPassages = [
@@ -1275,10 +1322,29 @@ function renderReportTab() {
         state.sentencePack = { ...json, passages: mergedPassages };
         await saveSentencePack(state.user, state.sentencePack);
         state.sentenceSource = 'firestore';
-        showToast(`已安全上傳並合併 ${mergedPassages.length} 段背句庫至私有雲！`);
+        showToast(`已上傳並合併 ${mergedPassages.length} 段背句庫！`);
         render();
       } catch (e) {
         showToast('句庫上傳失敗：' + (e.message || e));
+      }
+    });
+  }
+
+  const vocabFileInput = document.getElementById('vocabFileInput');
+  if (vocabFileInput) {
+    vocabFileInput.addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      try {
+        const items = JSON.parse(await file.text());
+        if (!Array.isArray(items) || !items.length) throw new Error('vocab.json 格式唔正確');
+        setVocabItems(items);
+        await saveVocabItemsToCloud(state.user, items);
+        state.vocabSource = 'firestore';
+        showToast(`已更新 ${items.length} 題生字庫並備份至私有雲！`);
+        render();
+      } catch (e) {
+        showToast('生字庫匯入失敗：' + (e.message || e));
       }
     });
   }
@@ -1305,16 +1371,12 @@ function render() {
     return;
   }
 
-  // Allow Sentences tab & Report tab to work even if MCQ pack hasn't loaded yet
-  if (!state.pack && state.tab !== 'sentences' && state.tab !== 'report') {
+  if (!state.pack && (state.tab === 'roadmap' || state.tab === 'mixed')) {
     if (isPrivateCloudConfigured() && state.user && state.packSource === 'empty-cloud') {
       appMain.innerHTML = `
         <div class="auth-gate">
           <div style="font-size:36px;margin-bottom:8px;">☁️</div>
-          <h2 style="margin:0 0 8px 0;font-size:18px;">私有雲暫未有題庫</h2>
-          <p style="font-size:13px;color:var(--muted);margin:0 0 18px 0;">
-            已登入 <strong>${escapeHtml(state.user.email)}</strong>。請揀選本機 <code>data/pack-mvp.json</code> 上傳一次，之後手機登入就會自動下載並離線快取！
-          </p>
+          <h2 style="margin:0 0 8px 0;font-size:18px;">私有雲暫未有 WI MCQ 題庫</h2>
           <label class="btn btn-primary" style="cursor:pointer;">
             揀選 pack-mvp.json 上傳至私有雲
             <input type="file" id="firstUploadInput" accept=".json,application/json" style="display:none;" />
@@ -1342,9 +1404,8 @@ function render() {
   }
 
   const sentCount = (state.sentencePack && state.sentencePack.passages) ? state.sentencePack.passages.length : 0;
-  packSubtitle.textContent = state.pack
-    ? `${state.pack.modules.length} 單元 · ${getAllMcqs().length} 題 · ${sentCount} 段背句`
-    : `${sentCount} 段背句庫`;
+  const vocabCount = getVocabItems().length;
+  packSubtitle.textContent = `${vocabCount} 生字 · ${sentCount} 背句 · ${state.pack ? state.pack.modules.length : 0} WI 單元`;
 
   if (isPrivateCloudConfigured()) {
     modePill.textContent = state.packSource === 'offline-cache' ? '離線快取' : '私有雲已鎖';
@@ -1359,11 +1420,27 @@ function render() {
     return;
   }
 
-  if (state.tab === 'roadmap') renderRoadmap();
-  else if (state.tab === 'sentences') renderSentencesTab();
-  else if (state.tab === 'mixed') renderMixedTab();
-  else if (state.tab === 'wrong') renderWrongTab();
-  else renderReportTab();
+  if (state.tab === 'vocab') {
+    renderVocabTab({
+      container: appMain,
+      escapeHtml,
+      showToast,
+      onRefreshAppbot: async () => {
+        const res = await loadVocabItems(state.user);
+        setVocabItems(res.items);
+        state.vocabSource = res.source;
+        render();
+      }
+    });
+  } else if (state.tab === 'sentences') {
+    renderSentencesTab();
+  } else if (state.tab === 'roadmap') {
+    renderRoadmap();
+  } else if (state.tab === 'mixed') {
+    renderMixedAndWrongTab();
+  } else {
+    renderReportTab();
+  }
 }
 
 // Bottom nav events
@@ -1378,25 +1455,39 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
   });
 });
 
-// Register PWA service worker for offline MTR rides
+// Register PWA service worker
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
 // Bootstrap
 async function boot() {
+  initVocabEngine({
+    onChange: () => {
+      const tag = document.activeElement ? document.activeElement.tagName : '';
+      if (state.tab === 'vocab' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        render();
+      }
+    }
+  });
+
   await watchAuthState(async (user) => {
     state.user = user;
     try {
-      const [packRes, sentRes] = await Promise.all([
+      const [packRes, sentRes, vocabRes] = await Promise.all([
         loadPack(user),
-        loadSentencePack(user)
+        loadSentencePack(user),
+        loadVocabItems(user)
       ]);
       state.pack = packRes.pack;
       state.packSource = packRes.source;
       if (sentRes.sentencePack) {
         state.sentencePack = sentRes.sentencePack;
         state.sentenceSource = sentRes.source;
+      }
+      if (vocabRes.items.length) {
+        setVocabItems(vocabRes.items);
+        state.vocabSource = vocabRes.source;
       }
       if (user) {
         const [p1, p2] = await Promise.all([
@@ -1416,15 +1507,18 @@ async function boot() {
 
 // Auto-pull latest cloud progress when switching back to the app on iPhone or Mac
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && state.user && !state.quiz && !state.activePassageId) {
-    const [p1, p2, sPack] = await Promise.all([
+  const tag = document.activeElement ? document.activeElement.tagName : '';
+  if (document.visibilityState === 'visible' && state.user && !state.quiz && !state.activePassageId && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+    const [p1, p2, sPack, vRes] = await Promise.all([
       syncProgressCloud(state.user, state.progress),
       syncSentenceProgressCloud(state.user, state.sentenceProg),
-      loadSentencePack(state.user)
+      loadSentencePack(state.user),
+      loadVocabItems(state.user)
     ]);
     state.progress = p1;
     state.sentenceProg = p2;
     if (sPack && sPack.sentencePack) state.sentencePack = sPack.sentencePack;
+    if (vRes && vRes.items.length) setVocabItems(vRes.items);
     render();
   }
 });

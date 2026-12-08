@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ssco-learnkata-v5';
+const CACHE_NAME = 'ssco-learnkata-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,12 @@ const SHELL_ASSETS = [
   './app.js',
   './auth-sync.js',
   './sentences.js',
+  './vocab-tab.js',
+  './vendor/ts-fsrs-6.0.0.umd.js',
+  './scheduler.js',
+  './progress-view.js',
+  './firebase-sync.js',
+  './history-sync.js',
   './manifest.json'
 ];
 
@@ -29,6 +35,8 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  // Never serve stale cached vocab.json from upstream repo
+  if (url.pathname.endsWith('/vocab.json')) return;
 
   event.respondWith(
     caches.match(event.request).then((cached) => {

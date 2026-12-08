@@ -850,3 +850,74 @@ tr:last-child td {
   color: #94a3b8;
   text-decoration: line-through;
 }
+
+
+/* Vocab FSRS Letter-Cell Blank UI */
+.vocab-sentence {
+  background: #080d1a;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 6px;
+  line-height: 1.8;
+  font-size: 16px;
+}
+
+.vocab-word {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.vocab-letter-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vocab-letter-word {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.vocab-punct {
+  color: var(--primary);
+  font-weight: 800;
+  padding: 0 2px;
+}
+
+.vocab-cell {
+  width: 26px;
+  height: 34px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+  background: #111b30;
+  color: #f8fafc;
+  font-size: 16px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
+  padding: 0;
+}
+
+.vocab-cell:focus {
+  outline: none;
+  border-color: var(--primary);
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+}
+
+.vocab-cell.ok {
+  border-color: var(--emerald);
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.vocab-cell.bad {
+  border-color: var(--rose);
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+}
