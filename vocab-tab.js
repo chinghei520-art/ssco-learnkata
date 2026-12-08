@@ -835,7 +835,8 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
     noteEl: document.getElementById('vocabSpeakNote')
   });
 
-  // Build sentence & letter cells
+  // Build the sentence. The blank is one underline per letter of answers[0],
+  // inline with the other words (ssco-vocab-type letter-slot style).
   const sentBox = document.getElementById('vocabSentenceBox');
   activeLetterCells = [];
   activeBlankTemplate = String(item.answers[0] || '');
@@ -844,6 +845,8 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
     if (idx === item.blankIndex) {
       const row = document.createElement('span');
       row.className = 'vocab-letter-row';
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', 'Type each letter');
       let wordGroup = document.createElement('span');
       wordGroup.className = 'vocab-letter-word';
 
@@ -869,6 +872,8 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
           row.appendChild(p);
           continue;
         }
+        const slot = document.createElement('span');
+        slot.className = 'vocab-letter-slot';
         const cell = document.createElement('input');
         cell.type = 'text';
         cell.maxLength = 1;
@@ -877,9 +882,13 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
         cell.autocapitalize = 'off';
         cell.spellcheck = false;
         cell.setAttribute('autocorrect', 'off');
+        cell.setAttribute('inputmode', 'text');
+        cell.setAttribute('enterkeyhint', 'done');
+        cell.setAttribute('aria-label', 'Letter ' + (activeLetterCells.length + 1));
         cell.disabled = vs.locked;
         const myIdx = activeLetterCells.length;
         activeLetterCells.push(cell);
+        slot.appendChild(cell);
 
         cell.addEventListener('input', (ev) => {
           let v = ev.target.value;
@@ -941,9 +950,19 @@ function renderVocabAnswerScreen({ container, escapeHtml, showToast }) {
           if (activeLetterCells[filled]) activeLetterCells[filled].focus();
         });
 
-        wordGroup.appendChild(cell);
+        wordGroup.appendChild(slot);
       }
       flushGroup();
+      row.addEventListener('pointerdown', (ev) => {
+        if (vs.locked) return;
+        const targetEl = ev.target;
+        if (targetEl && targetEl.classList && targetEl.classList.contains('vocab-cell')) return;
+        const target = activeLetterCells.find((c) => !c.disabled && !c.value) || activeLetterCells[0];
+        if (!target) return;
+        ev.preventDefault();
+        target.focus();
+        target.select();
+      });
       sentBox.appendChild(row);
     } else {
       const sp = document.createElement('span');
