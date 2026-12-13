@@ -1784,6 +1784,19 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
   });
 });
 
+// The voice picker writes this device first, then asks for the same
+// private ai_config sync as the saved Gemini key. No re-render: practice
+// stays on the sentence that is already on screen.
+window.addEventListener('learnkata-tts-voice', (ev) => {
+  const ttsVoice = ev && ev.detail ? ev.detail.ttsVoice : '';
+  if (!ttsVoice) return;
+  saveAiConfig(state.user, { ttsVoice }).then((cfg) => {
+    state.aiConfig = { ...state.aiConfig, ...cfg, model: normalizeModel(cfg.model) };
+  }).catch((err) => {
+    console.warn('TTS voice sync skipped:', err);
+  });
+});
+
 // Register PWA service worker
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});

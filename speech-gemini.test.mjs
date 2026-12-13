@@ -2,12 +2,20 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   GEMINI_TTS_MODEL,
+  GEMINI_TTS_PREVIEW_TEXT,
   GEMINI_TTS_VOICE,
+  GEMINI_TTS_VOICES,
+  applyTtsVoiceChoice,
   preparePracticeSpeech,
+  previewSelectedVoice,
   readSavedGeminiApiKey,
+  readSavedTtsVoice,
+  saveTtsVoice,
+  speakControlHtml,
   stopSpeak,
   toggleSpeak
 } from './speech.js';
+import fs from 'node:fs';
 
 const SECRET = 'gemini-test-key-do-not-log';
 const STORAGE_KEY = 'ssco-learnkata-ai-cfg-v1';
@@ -388,4 +396,177 @@ describe('gemini read-aloud', { concurrency: 1 }, () => {
       env.restoreUrl();
     }
   });
+
+  test('the picker offers the official prebuilt voices and defaults to Iapetus', () => {
+    const { engine } = installSynth();
+    const env = installWindow({ engine, apiKey: '' });
+    try {
+      const official = [
+        'Achernar', 'Achird', 'Algenib', 'Algieba', 'Alnilam', 'Aoede', 'Autonoe',
+        'Callirrhoe', 'Charon', 'Despina', 'Enceladus', 'Erinome', 'Fenrir', 'Gacrux',
+        'Iapetus', 'Kore', 'Laomedeia', 'Leda', 'Orus', 'Puck', 'Pulcherrima',
+        'Rasalgethi', 'Sadachbia', 'Sadaltager', 'Schedar', 'Sulafat', 'Umbriel',
+        'Vindemiatrix', 'Zephyr', 'Zubenelgenubi'
+      ];
+      assert.deepEqual(GEMINI_TTS_VOICES.map((voice) => voice.name), official);
+      assert.equal(GEMINI_TTS_VOICES.find((voice) => voice.name === 'Iapetus').trait, 'Clear');
+      assert.equal(readSavedTtsVoice(), GEMINI_TTS_VOICE);
+      const html = speakControlHtml({ buttonId: 'btnVocabSpeak', noteId: 'vocabSpeakNote' });
+      assert.equal(html.match(/<option /g).length, official.length);
+      for (const voice of GEMINI_TTS_VOICES) {
+        assert.match(html, new RegExp(`value="${voice.name}"`));
+        assert.match(html, new RegExp(`${voice.name} · ${voice.trait.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+      }
+      assert.match(html, /value="Iapetus" selected/);
+      assert.equal((html.match(/ selected/g) || []).length, 1);
+      assert.match(html, /聲線/);
+      assert.match(html, /試聽所選聲線/);
+      assert.doesNotMatch(html, /inpGeminiKey|AIza|apiKey|type="password"/);
+      const vocab = fs.readFileSync(new URL('./vocab-tab.js', import.meta.url), 'utf8');
+      const sentences = fs.readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+      assert.ok(vocab.indexOf('speakControlHtml') < vocab.indexOf('vocab-sentence'));
+      assert.ok(sentences.indexOf("speakControlHtml({ buttonId: 'btnSentenceSpeak'") < sentences.indexOf('id="cueBoxEl"'));
+    } finally {
+      env.restoreUrl();
+    }
+  });
+
+  test('a chosen voice is what Gemini receives, and a new voice does not replay the old clip', async () => {
+    const { spoken, engine } = installSynth();
+    const env = installWindow({ engine, apiKey: SECRET });
+    const calls = [];
+    const logs = [];
+    const methods = ['log', 'info', 'warn', 'error', 'debug'];
+    const original = {};
+    for (const method of methods) {
+      original[method] = console[method];
+      console[method] = (...args) => {
+        logs.push(args.map((item) => String(item)).join(' '));
+      };
+    }
+    let round = 0;
+    globalThis.fetch = async (url, opts) => {
+      calls.push({ url: String(url), opts });
+      round += 1;
+      const pcm = round === 1 ? new Uint8Array([1, 0]) : new Uint8Array([2, 0, 3, 0, 4, 0]);
+      return audioResponse('audio/wav', pcmToWav(pcm));
+    };
+    try {
+      stopSpeak();
+      const sentence = 'Voice choice stays on the next read.';
+      const first = toggleSpeak(sentence);
+      await first.pending;
+      assert.equal(calls.length, 1);
+      const firstBody = JSON.parse(calls[0].opts.body);
+      assert.equal(
+        firstBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+        'Iapetus'
+      );
+      const firstBytes = env.FakeCtx.decoded[0].byteLength;
+      assert.equal(env.FakeCtx.starts, 1);
+
+      const chosen = applyTtsVoiceChoice('Kore');
+      assert.equal(chosen, 'Kore');
+      assert.equal(calls.length, 1);
+      assert.equal(readSavedTtsVoice(), 'Kore');
+      const stored = JSON.parse(globalThis.window.localStorage.getItem(STORAGE_KEY));
+      assert.equal(stored.ttsVoice, 'Kore');
+      assert.equal(stored.apiKey, SECRET);
+      assert.equal(stored.model, 'gemini-3.5-flash-lite');
+
+      const html = speakControlHtml({ buttonId: 'btnSentenceSpeak', noteId: 'sentenceSpeakNote' });
+      assert.match(html, /value="Kore" selected/);
+      assert.doesNotMatch(html, /value="Iapetus" selected/);
+
+      const second = toggleSpeak(sentence);
+      await second.pending;
+      assert.equal(calls.length, 2);
+      const secondBody = JSON.parse(calls[1].opts.body);
+      assert.equal(
+        secondBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+        'Kore'
+      );
+      assert.equal(secondBody.generationConfig.speechConfig.languageCode, 'en-US');
+      assert.equal(secondBody.contents[0].parts[0].text, sentence);
+      assert.notEqual(env.FakeCtx.decoded[1].byteLength, firstBytes);
+      assert.equal(env.FakeCtx.starts, 2);
+      assert.equal(spoken.length, 0);
+      assert.equal(logs.some((line) => line.includes(SECRET)), false);
+      assert.equal(calls.every((call) => call.opts.headers['x-goog-api-key'] === SECRET), true);
+      assert.equal(calls.every((call) => !String(call.url).includes(SECRET)), true);
+
+      const ignored = applyTtsVoiceChoice('Not a real voice');
+      assert.equal(ignored, 'Iapetus');
+      assert.equal(calls.length, 2);
+      const again = toggleSpeak('A different line for the default voice.');
+      await again.pending;
+      assert.equal(calls.length, 3);
+      const thirdBody = JSON.parse(calls[2].opts.body);
+      assert.equal(
+        thirdBody.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+        'Iapetus'
+      );
+    } finally {
+      for (const method of methods) console[method] = original[method];
+      stopSpeak();
+      env.restoreUrl();
+    }
+  });
+
+  test('試聲 speaks only when asked, using the selected voice', async () => {
+    const { engine } = installSynth();
+    const env = installWindow({ engine, apiKey: SECRET });
+    const calls = [];
+    globalThis.fetch = async (_url, opts) => {
+      calls.push(JSON.parse(opts.body));
+      return audioResponse('audio/wav', silentWavBytes());
+    };
+    try {
+      stopSpeak();
+      saveTtsVoice('Zephyr');
+      assert.equal(calls.length, 0);
+      const started = previewSelectedVoice();
+      assert.equal(started.reason, 'started');
+      await started.pending;
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].contents[0].parts[0].text, GEMINI_TTS_PREVIEW_TEXT);
+      assert.equal(
+        calls[0].generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName,
+        'Zephyr'
+      );
+      const stopped = previewSelectedVoice();
+      assert.equal(stopped.reason, 'stopped');
+      await Promise.resolve();
+      assert.equal(calls.length, 1);
+    } finally {
+      stopSpeak();
+      env.restoreUrl();
+    }
+  });
 });
+
+function pcmToWav(pcm) {
+  const bytes = pcm instanceof Uint8Array ? pcm : new Uint8Array(0);
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const setStr = (offset, value) => {
+    for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+  };
+  setStr(0, 'RIFF');
+  view.setUint32(4, 36 + bytes.length, true);
+  setStr(8, 'WAVE');
+  setStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 24000, true);
+  view.setUint32(28, 48000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  setStr(36, 'data');
+  view.setUint32(40, bytes.length, true);
+  const out = new Uint8Array(44 + bytes.length);
+  out.set(new Uint8Array(header), 0);
+  out.set(bytes, 44);
+  return out;
+}
