@@ -98,6 +98,53 @@ test('anki tab text accepts a header row and a plain front-back row', () => {
   assert.equal(comma.ok, false);
 });
 
+test('front/back/source/tags header is not a card and tags stay in the tags column', () => {
+  const text = [
+    '#separator:tab',
+    '#html:true',
+    '#deck:Demo',
+    '#tags column:4',
+    'Front\tBack\tSource\tTags',
+    'Apple color\t<b>Red</b>\ttextbook\tfruit drill',
+    'front\tback\tsource\ttags',
+    'Two plus two\tFour\tnotes\tmath'
+  ].join('\n');
+  const parsed = parseAnkiTxt(text);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.deck.deckName, 'Demo');
+  assert.equal(parsed.deck.cards.length, 2);
+  assert.equal(parsed.deck.cards[0].front, 'Apple color');
+  assert.match(parsed.deck.cards[0].back, /<b>Red<\/b>/);
+  assert.deepEqual(parsed.deck.cards[0].tags, ['fruit', 'drill']);
+  assert.equal(parsed.deck.cards[0].source, 'textbook');
+  assert.equal(parsed.deck.cards[1].front, 'Two plus two');
+  assert.deepEqual(parsed.deck.cards[1].tags, ['math']);
+  assert.equal(parsed.deck.cards[1].source, 'notes');
+  assert.equal(parsed.deck.cards.some((card) => cellIsTitle(card.front)), false);
+
+  const fromHeaderOnly = parseAnkiTxt([
+    '#deck:Demo',
+    'Front\tBack\tSource\tTags',
+    'Capital of the demo\tParis\tatlas\tgeo'
+  ].join('\n'));
+  assert.equal(fromHeaderOnly.deck.cards.length, 1);
+  assert.equal(fromHeaderOnly.deck.cards[0].front, 'Capital of the demo');
+  assert.deepEqual(fromHeaderOnly.deck.cards[0].tags, ['geo']);
+  assert.equal(fromHeaderOnly.deck.cards[0].source, 'atlas');
+
+  const twoColumn = parseAnkiTxt('Question one\tAnswer one\nQuestion two\tAnswer two');
+  assert.equal(twoColumn.ok, true);
+  assert.equal(twoColumn.deck.cards.length, 2);
+  assert.equal(twoColumn.deck.cards[0].front, 'Question one');
+  assert.equal(twoColumn.deck.cards[0].back, 'Answer one');
+  assert.deepEqual(twoColumn.deck.cards[0].tags, []);
+  assert.equal(twoColumn.deck.cards[1].front, 'Question two');
+});
+
+function cellIsTitle(value) {
+  return String(value || '').trim().toLowerCase() === 'front';
+}
+
 test('simple html keeps formatting and drops event handlers', () => {
   const html = sanitizeSimpleHtml('<b onclick="alert(1)">ok</b><img src="https://example.com/a.png" onerror="alert(1)" alt="pic">');
   assert.match(html, /<b>ok<\/b>/);

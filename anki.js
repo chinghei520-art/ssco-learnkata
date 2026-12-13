@@ -379,6 +379,14 @@ function columnNumber(value) {
   return Number.isSafeInteger(n) && n > 0 ? n : 0;
 }
 
+function cellName(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function isFrontBackHeader(cols) {
+  return cellName(cols[0]) === 'front' && cellName(cols[1]) === 'back';
+}
+
 export function parseAnkiTxt(text) {
   const source = String(text ?? '').replace(/^\uFEFF/, '');
   if (source.length > 5000000) return { ok: false, error: '檔案太大' };
@@ -389,6 +397,9 @@ export function parseAnkiTxt(text) {
   let noteCol = 0;
   let deckCol = 0;
   let tagsCol = 0;
+  let learnedTagsIndex = null;
+  let learnedSourceIndex = null;
+  let skippedTitle = false;
   const cards = [];
   const seen = new Map();
   for (const lineRaw of lines) {
@@ -433,8 +444,20 @@ export function parseAnkiTxt(text) {
     let tags = '';
     let deck = deckName;
     let id = '';
-    const mapped = guidCol || noteCol || deckCol || tagsCol;
-    if (mapped) {
+    let cardSource = 'anki-txt';
+    const columnMapped = Boolean(guidCol || noteCol || deckCol);
+    if (!columnMapped && isFrontBackHeader(cols)) {
+      if (!skippedTitle) {
+        skippedTitle = true;
+        cols.forEach((value, index) => {
+          const name = cellName(value);
+          if (name === 'tags') learnedTagsIndex = index;
+          else if (name === 'source') learnedSourceIndex = index;
+        });
+      }
+      continue;
+    }
+    if (columnMapped) {
       const reserved = new Set([guidCol, noteCol, deckCol, tagsCol].filter((n) => n > 0));
       const fields = [];
       cols.forEach((value, index) => {
@@ -445,22 +468,34 @@ export function parseAnkiTxt(text) {
       if (tagsCol) tags = cols[tagsCol - 1] || '';
       if (deckCol) deck = cols[deckCol - 1] || deckName;
       if (guidCol) id = cols[guidCol - 1] || '';
+      if (isFrontBackHeader([front, back])) {
+        skippedTitle = true;
+        continue;
+      }
     } else {
       front = cols[0] || '';
       back = cols[1] || '';
-      tags = cols[2] || '';
+      const tagsIndex = learnedTagsIndex != null ? learnedTagsIndex : (tagsCol ? tagsCol - 1 : -1);
+      tags = tagsIndex >= 0 ? (cols[tagsIndex] || '') : (cols[2] || '');
+      const sourceBetweenTags = learnedSourceIndex != null
+        && learnedSourceIndex > 1
+        && tagsIndex > learnedSourceIndex;
+      if (sourceBetweenTags) {
+        const named = cols[learnedSourceIndex] || '';
+        if (named) cardSource = named;
+      }
     }
     pushCard(cards, seen, cardFromParts({
       id,
       deck: deck || deckName,
       front,
       back,
-      source: 'anki-txt',
+      source: cardSource,
       tags,
       html
     }));
   }
-  const sharedDeck = cards.every((card) => card.deck === cards[0].deck) ? cards[0].deck : '';
+  const sharedDeck = cards.length && cards.every((card) => card.deck === cards[0].deck) ? cards[0].deck : '';
   return {
     ok: true,
     deck: {
