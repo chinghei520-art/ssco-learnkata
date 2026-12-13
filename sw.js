@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ssco-learnkata-v11';
+const CACHE_NAME = 'ssco-learnkata-v12';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -9,6 +9,8 @@ const SHELL_ASSETS = [
   './gemini-ai.js',
   './speech.js',
   './vocab-tab.js',
+  './anki.js',
+  './anki-tab.js',
   './vendor/ts-fsrs-6.0.0.umd.js',
   './scheduler.js',
   './progress-view.js',

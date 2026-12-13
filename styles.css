@@ -38,7 +38,7 @@ html, body {
   display: flex;
   flex-direction: column;
   padding-top: var(--safe-top);
-  padding-bottom: calc(80px + var(--safe-bottom));
+  padding-bottom: calc(96px + var(--safe-bottom));
 }
 
 /* Header */
@@ -626,10 +626,9 @@ tr:last-child td {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--border);
-  padding: 8px 6px calc(8px + var(--safe-bottom));
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 2px;
+  padding: 6px 4px calc(6px + var(--safe-bottom));
+  display: flex;
+  gap: 1px;
   z-index: 30;
 }
 
@@ -638,14 +637,25 @@ tr:last-child td {
   border: none;
   color: var(--muted);
   display: flex;
+  flex: 1 1 0;
+  min-width: 0;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  padding: 6px 4px;
+  justify-content: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 4px 1px;
   border-radius: 10px;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
+  line-height: 1.15;
   cursor: pointer;
+}
+
+.nav-btn span:last-child {
+  display: block;
+  max-width: 100%;
+  text-align: center;
 }
 
 .nav-btn .ico {
@@ -660,7 +670,7 @@ tr:last-child td {
 
 .toast {
   position: fixed;
-  bottom: calc(88px + var(--safe-bottom));
+  top: calc(62px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   background: #1e293b;
@@ -1022,4 +1032,160 @@ tr:last-child td {
   font-size: 12.5px;
   line-height: 1.45;
   color: var(--amber);
+}
+
+.anki-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.anki-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.anki-toolbar h2,
+.anki-empty h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.anki-counts,
+.anki-kicker,
+.anki-hint {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.anki-import {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+.anki-import input,
+.anki-empty input {
+  display: none;
+}
+
+.anki-empty-mark {
+  font-size: 36px;
+  margin-bottom: 6px;
+}
+
+.anki-empty .btn-primary {
+  margin-top: 14px;
+}
+
+.anki-face {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  margin: 0;
+  text-align: start;
+  color: inherit;
+  font: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px 16px 18px;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  touch-action: manipulation;
+}
+
+button.anki-face {
+  cursor: pointer;
+}
+
+.anki-face-open {
+  cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.anki-front {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.anki-back {
+  font-size: 16px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.anki-back img {
+  max-width: 100%;
+  height: auto;
+}
+
+.anki-hint {
+  align-self: center;
+  color: var(--primary);
+  font-size: 14px;
+}
+
+.anki-grades {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.anki-grade {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 56px;
+  border: none;
+  border-radius: 12px;
+  color: #fff;
+  font: inherit;
+  font-weight: 800;
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.anki-grade-name {
+  font-size: 14px;
+  line-height: 1.1;
+}
+
+.anki-grade-en,
+.anki-grade-iv {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.92;
+}
+
+.anki-grade-again { background: #e11d48; }
+.anki-grade-hard { background: #d97706; }
+.anki-grade-good { background: #059669; }
+.anki-grade-easy { background: #0284c7; }
+
+.anki-grade:focus-visible,
+.anki-face:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@media (max-width: 360px) {
+  .anki-grades {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

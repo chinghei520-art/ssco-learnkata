@@ -18,7 +18,11 @@ import {
   saveAiConfig,
   syncProgressCloud,
   syncSentenceProgressCloud,
-  uploadPackToMyFirestore
+  uploadPackToMyFirestore,
+  loadAnkiDeck,
+  saveAnkiDeck,
+  loadAnkiSchedule,
+  saveAnkiSchedule
 } from './auth-sync.js';
 
 import {
@@ -52,10 +56,24 @@ import {
 
 import { mountSpeakButton, preparePracticeSpeech, speakControlHtml } from './speech.js';
 
+import {
+  ankiCounts,
+  ankiEngine,
+  applyAnkiGrade,
+  emptyAnkiDeck,
+  emptyAnkiSchedule,
+  fallbackGradeButtons,
+  formatInterval,
+  importIntoDeck,
+  parseAnkiImport,
+  previewAnkiGrades
+} from './anki.js';
+import { renderAnkiTab } from './anki-tab.js';
+
 const LETTERS = ['A', 'B', 'C', 'D'];
 
 const state = {
-  tab: 'vocab',             // vocab | sentences | roadmap | mixed | report
+  tab: 'vocab',             // vocab | sentences | roadmap | mixed | report | anki
   mixedSubTab: 'mix',       // mix | wrong
   trackFilter: 'all',       // all | A | B | todo
   pack: null,
@@ -88,8 +106,14 @@ const state = {
     result: null,
     aiResult: null,
     peekActive: false
-  }
+  },
+  ankiDeck: emptyAnkiDeck(),
+  ankiSchedule: emptyAnkiSchedule(),
+  ankiRevealed: false
 };
+
+let ankiRenderToken = 0;
+let ankiGrading = false;
 
 const appMain = document.getElementById('appMain');
 const packSubtitle = document.getElementById('packSubtitle');
@@ -1560,7 +1584,103 @@ async function renderReportTab() {
   }
 }
 
+async function refreshAnki(user) {
+  const [deckRes, schedRes] = await Promise.all([
+    loadAnkiDeck(user),
+    loadAnkiSchedule(user)
+  ]);
+  const prevId = ankiCounts(state.ankiDeck.cards, state.ankiSchedule, Date.now()).queue[0]?.id || '';
+  state.ankiDeck = deckRes.deck;
+  state.ankiSchedule = schedRes.schedule;
+  const nextId = ankiCounts(state.ankiDeck.cards, state.ankiSchedule, Date.now()).queue[0]?.id || '';
+  if (prevId !== nextId) state.ankiRevealed = false;
+}
+
+async function importAnkiText(text) {
+  const parsed = parseAnkiImport(text);
+  if (!parsed.ok) {
+    showToast(parsed.error, 3600);
+    return;
+  }
+  if (!parsed.deck.cards.length) {
+    showToast('搵唔到卡片', 3200);
+    return;
+  }
+  state.ankiDeck = importIntoDeck(state.ankiDeck, parsed.deck, new Date().toISOString());
+  state.ankiRevealed = false;
+  const saved = await saveAnkiDeck(state.user, state.ankiDeck);
+  const cloudNote = saved.cloud === 'failed' ? '。私有雲暫時同步唔到，已存本機' : '';
+  showToast(`已匯入，而家共 ${state.ankiDeck.cards.length} 張${cloudNote}`, 3600);
+  render();
+}
+
+async function gradeAnki(grade) {
+  if (ankiGrading || !state.ankiRevealed) return;
+  const card = ankiCounts(state.ankiDeck.cards, state.ankiSchedule, Date.now()).queue[0];
+  if (!card) return;
+  ankiGrading = true;
+  try {
+    const fsrs = await ankiEngine();
+    if (!fsrs) {
+      showToast('排程元件未載入');
+      return;
+    }
+    const now = Date.now();
+    state.ankiSchedule = applyAnkiGrade(state.ankiSchedule, card.id, grade, now, fsrs);
+    state.ankiRevealed = false;
+    const saved = await saveAnkiSchedule(state.user, state.ankiSchedule);
+    if (saved.cloud === 'failed') showToast('排程已存本機，私有雲暫時同步唔到', 3600);
+    render();
+  } catch (err) {
+    showToast('排程失敗：' + (err.message || err));
+  } finally {
+    ankiGrading = false;
+  }
+}
+
+async function renderAnki(token) {
+  const now = Date.now();
+  const counts = ankiCounts(state.ankiDeck.cards, state.ankiSchedule, now);
+  const card = counts.queue[0] || null;
+  let buttons = [];
+  if (card && state.ankiRevealed) {
+    try {
+      const fsrs = await ankiEngine();
+      if (token !== ankiRenderToken || state.tab !== 'anki') return;
+      buttons = fsrs ? previewAnkiGrades(state.ankiSchedule, card.id, Date.now(), fsrs) : fallbackGradeButtons();
+    } catch (err) {
+      console.warn('Anki preview failed', err);
+      buttons = fallbackGradeButtons();
+    }
+  }
+  if (token !== ankiRenderToken || state.tab !== 'anki') return;
+  renderAnkiTab({
+    container: appMain,
+    view: {
+      deckName: state.ankiDeck.deckName,
+      total: state.ankiDeck.cards.length,
+      counts,
+      card,
+      revealed: !!(card && state.ankiRevealed),
+      buttons,
+      nextLabel: counts.nextDueAt ? formatInterval(counts.nextDueAt - Date.now()) : ''
+    },
+    onReveal: () => {
+      if (state.ankiRevealed) return;
+      state.ankiRevealed = true;
+      render();
+    },
+    onGrade: (grade) => {
+      void gradeAnki(grade);
+    },
+    onImport: (text) => {
+      void importAnkiText(text);
+    }
+  });
+}
+
 function render() {
+  ankiRenderToken += 1;
   updateNavUI();
 
   if (isPrivateCloudConfigured() && !state.user) {
@@ -1643,6 +1763,9 @@ function render() {
   } else if (state.tab === 'mixed') {
     preparePracticeSpeech(null);
     renderMixedAndWrongTab();
+  } else if (state.tab === 'anki') {
+    preparePracticeSpeech(null);
+    void renderAnki(ankiRenderToken);
   } else {
     preparePracticeSpeech(null);
     renderReportTab();
@@ -1705,6 +1828,11 @@ async function boot() {
         state.progress = p1;
         state.sentenceProg = p2;
       }
+      try {
+        await refreshAnki(user);
+      } catch (err) {
+        console.warn('Anki load skipped', err);
+      }
     } catch (e) {
       appMain.innerHTML = `<div class="empty-state">載入失敗：${escapeHtml(e.message)}</div>`;
       return;
@@ -1727,6 +1855,11 @@ document.addEventListener('visibilitychange', async () => {
     state.sentenceProg = p2;
     if (sPack && sPack.sentencePack) state.sentencePack = sPack.sentencePack;
     if (vRes && vRes.items.length) setVocabItems(vRes.items);
+    try {
+      await refreshAnki(state.user);
+    } catch (err) {
+      console.warn('Anki refresh skipped', err);
+    }
     render();
   }
 });
