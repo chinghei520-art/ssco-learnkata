@@ -3,11 +3,13 @@
 //
 // If the Gemini API key already saved on 戰報/雲 is present, speak with
 // Gemini TTS. That key lives in localStorage `ssco-learnkata-ai-cfg-v1`
-// (and is synced privately to Firestore by auth-sync.js). There is no
-// second key field. If the key is missing, or the TTS request fails,
-// fall back to the browser Web Speech voice.
+// (and is synced privately to Firestore by auth-sync.js). The chosen
+// prebuilt voice is stored in the same object as `ttsVoice` and synced
+// the same way. There is no second key field. If the key is missing, or
+// the TTS request fails, fall back to the browser Web Speech voice.
 //
-// Generated audio is cached in memory for this page session only.
+// Generated audio is cached in memory for this page session only, keyed by
+// model, voice, and text. A new voice never replays the previous clip.
 // Nothing is written to disk and nothing is uploaded.
 //
 // UX: one control. The first tap speaks. Tapping again while speech is
@@ -36,11 +38,52 @@ export const SPEAK_RATE = 0.86;
 export const GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 
 /**
- * Prebuilt voice labeled "Clear" in the Gemini TTS voice list.
- * languageCode en-US keeps operational English practice in a clear US accent.
+ * Prebuilt voices gemini-3.8-flash-lite-tts accepts.
+ * Names and traits are the official list in Google Cloud
+ * "Generate speech with Gemini TTS" (Gemini 3.8 Flash-Lite TTS,
+ * updated 2026-12-11) and the Gemini API speech-generation guide.
+ * Iapetus ("Clear") stays the default until a choice is saved.
  */
+export const GEMINI_TTS_VOICES = Object.freeze([
+  Object.freeze({ name: 'Achernar', trait: 'Soft' }),
+  Object.freeze({ name: 'Achird', trait: 'Friendly' }),
+  Object.freeze({ name: 'Algenib', trait: 'Gravelly' }),
+  Object.freeze({ name: 'Algieba', trait: 'Smooth' }),
+  Object.freeze({ name: 'Alnilam', trait: 'Firm' }),
+  Object.freeze({ name: 'Aoede', trait: 'Breezy' }),
+  Object.freeze({ name: 'Autonoe', trait: 'Bright' }),
+  Object.freeze({ name: 'Callirrhoe', trait: 'Easy-going' }),
+  Object.freeze({ name: 'Charon', trait: 'Informative' }),
+  Object.freeze({ name: 'Despina', trait: 'Smooth' }),
+  Object.freeze({ name: 'Enceladus', trait: 'Breathy' }),
+  Object.freeze({ name: 'Erinome', trait: 'Clear' }),
+  Object.freeze({ name: 'Fenrir', trait: 'Excitable' }),
+  Object.freeze({ name: 'Gacrux', trait: 'Mature' }),
+  Object.freeze({ name: 'Iapetus', trait: 'Clear' }),
+  Object.freeze({ name: 'Kore', trait: 'Firm' }),
+  Object.freeze({ name: 'Laomedeia', trait: 'Upbeat' }),
+  Object.freeze({ name: 'Leda', trait: 'Youthful' }),
+  Object.freeze({ name: 'Orus', trait: 'Firm' }),
+  Object.freeze({ name: 'Puck', trait: 'Upbeat' }),
+  Object.freeze({ name: 'Pulcherrima', trait: 'Forward' }),
+  Object.freeze({ name: 'Rasalgethi', trait: 'Informative' }),
+  Object.freeze({ name: 'Sadachbia', trait: 'Lively' }),
+  Object.freeze({ name: 'Sadaltager', trait: 'Knowledgeable' }),
+  Object.freeze({ name: 'Schedar', trait: 'Even' }),
+  Object.freeze({ name: 'Sulafat', trait: 'Warm' }),
+  Object.freeze({ name: 'Umbriel', trait: 'Easy-going' }),
+  Object.freeze({ name: 'Vindemiatrix', trait: 'Gentle' }),
+  Object.freeze({ name: 'Zephyr', trait: 'Bright' }),
+  Object.freeze({ name: 'Zubenelgenubi', trait: 'Casual' })
+]);
+
+/** Default prebuilt voice. languageCode stays en-US. */
 export const GEMINI_TTS_VOICE = 'Iapetus';
 
+/** Short English sample for the explicit 試聲 tap. Not a practice sentence. */
+export const GEMINI_TTS_PREVIEW_TEXT = 'This is the read-aloud voice.';
+
+const GEMINI_TTS_VOICE_NAMES = new Set(GEMINI_TTS_VOICES.map((voice) => voice.name));
 const GEMINI_TTS_STYLE = 'clear and steady';
 const AI_CONFIG_STORAGE_KEY = 'ssco-learnkata-ai-cfg-v1';
 const AUDIO_CACHE_LIMIT = 40;
@@ -250,6 +293,40 @@ function paint() {
   button.setAttribute('aria-pressed', on ? 'true' : 'false');
   button.setAttribute('aria-label', on ? '停止讀音' : '讀出呢句英文');
   button.textContent = on ? '停止' : '🔊 讀音';
+  const row = typeof button.closest === 'function' ? button.closest('.speak-row') : null;
+  const preview = row ? row.querySelector('[data-voice-preview]') : null;
+  if (preview) {
+    const previewing = on && normalizeSpeakText(activeText) === GEMINI_TTS_PREVIEW_TEXT;
+    preview.classList.toggle('is-speaking', previewing);
+    preview.setAttribute('aria-pressed', previewing ? 'true' : 'false');
+    preview.textContent = previewing ? '停止' : '試聲';
+  }
+}
+
+function bindVoicePicker(button) {
+  if (!button || typeof button.closest !== 'function') return;
+  const row = button.closest('.speak-row');
+  if (!row || row.dataset.voiceBound === '1') return;
+  row.dataset.voiceBound = '1';
+  const select = row.querySelector('select.voice-select');
+  if (select) {
+    select.addEventListener('change', () => {
+      const voice = applyTtsVoiceChoice(select.value);
+      if (select.value !== voice) select.value = voice;
+    });
+  }
+  const preview = row.querySelector('[data-voice-preview]');
+  if (preview) {
+    preview.addEventListener('click', () => {
+      const result = previewSelectedVoice();
+      if (!result.ok && result.reason === 'unsupported') showNote(UNAVAILABLE_NOTE);
+      else if (!result.ok && result.reason === 'error') showNote('讀音未能播出。請再撳一次。');
+      else if (!readSavedGeminiApiKey() && result.ok && result.reason === 'started') {
+        showNote('未有 Gemini 金鑰，試聲用瀏覽器讀音。揀咗嘅聲線會喺有金鑰之後用。');
+      } else showNote('');
+      paint();
+    });
+  }
 }
 
 function storageCandidates() {
@@ -269,22 +346,93 @@ function storageCandidates() {
   return stores;
 }
 
-/** Gemini API key already saved for 戰報/雲. Empty string when unset. Never logged. */
-export function readSavedGeminiApiKey() {
-  for (const store of storageCandidates()) {
-    try {
-      const raw = store.getItem(AI_CONFIG_STORAGE_KEY);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw);
-      const key = parsed && typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
-      if (key) return key;
-    } catch (_) {}
+function readAiConfigFromStore(store) {
+  try {
+    const raw = store.getItem(AI_CONFIG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch (_) {
+    return null;
   }
-  return '';
 }
 
-function cacheKey(text) {
-  return `${GEMINI_TTS_MODEL}\n${GEMINI_TTS_VOICE}\n${text}`;
+function readAiConfigRecord() {
+  for (const store of storageCandidates()) {
+    const parsed = readAiConfigFromStore(store);
+    if (parsed) return { store, parsed };
+  }
+  const stores = storageCandidates();
+  return { store: stores[0] || null, parsed: null };
+}
+
+/** A saved name this model accepts, otherwise the default Iapetus. */
+export function normalizeGeminiTtsVoice(name) {
+  const raw = String(name || '').trim();
+  return GEMINI_TTS_VOICE_NAMES.has(raw) ? raw : GEMINI_TTS_VOICE;
+}
+
+/** Gemini API key already saved for 戰報/雲. Empty string when unset. Never logged. */
+export function readSavedGeminiApiKey() {
+  const { parsed } = readAiConfigRecord();
+  const key = parsed && typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+  return key;
+}
+
+/** Voice used for the next Gemini read-aloud. Default Iapetus. */
+export function readSavedTtsVoice() {
+  const { parsed } = readAiConfigRecord();
+  if (!parsed || typeof parsed.ttsVoice !== 'string') return GEMINI_TTS_VOICE;
+  return normalizeGeminiTtsVoice(parsed.ttsVoice);
+}
+
+function notifyTtsVoice(voice) {
+  const win = pageWindow();
+  if (!win || typeof win.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+  try {
+    win.dispatchEvent(new CustomEvent('learnkata-tts-voice', { detail: { ttsVoice: voice } }));
+  } catch (_) {}
+}
+
+/**
+ * Remember the voice on this device inside the existing AI config object.
+ * Keeps the saved API key and model. Does not speak.
+ */
+export function saveTtsVoice(name) {
+  const voice = normalizeGeminiTtsVoice(name);
+  const { store, parsed } = readAiConfigRecord();
+  if (!store) return voice;
+  const next = {
+    ...(parsed || {}),
+    apiKey: parsed && typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+    model: parsed && typeof parsed.model === 'string' && parsed.model.trim()
+      ? parsed.model
+      : 'gemini-3.5-flash-lite',
+    ttsVoice: voice,
+    updatedAt: new Date().toISOString()
+  };
+  try {
+    store.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify(next));
+  } catch (_) {
+    return voice;
+  }
+  notifyTtsVoice(voice);
+  return voice;
+}
+
+/**
+ * Save a voice and stop anything already playing.
+ * Does not start playback, so changing voice never replays the previous clip.
+ */
+export function applyTtsVoiceChoice(name) {
+  const voice = saveTtsVoice(name);
+  if (speaking) stopSpeak();
+  return voice;
+}
+
+function cacheKey(text, voice) {
+  return `${GEMINI_TTS_MODEL}\n${voice}\n${text}`;
 }
 
 function rememberAudio(key, entry) {
@@ -371,7 +519,7 @@ function extractInlineAudio(data) {
   return null;
 }
 
-function buildTtsRequest(text) {
+function buildTtsRequest(text, voice) {
   return {
     contents: [{
       role: 'user',
@@ -385,7 +533,7 @@ function buildTtsRequest(text) {
       speechConfig: {
         languageCode: 'en-US',
         voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: GEMINI_TTS_VOICE }
+          prebuiltVoiceConfig: { voiceName: voice }
         }
       }
     }
@@ -539,7 +687,7 @@ function queueUtterance(clean, myGen) {
   return { ok: true, speaking: true, reason: 'started' };
 }
 
-async function requestGeminiAudio(clean, apiKey, myGen) {
+async function requestGeminiAudio(clean, apiKey, myGen, voice) {
   const ctrl = new AbortController();
   activeAbort = ctrl;
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_TTS_MODEL)}:generateContent`;
@@ -551,7 +699,7 @@ async function requestGeminiAudio(clean, apiKey, myGen) {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey
       },
-      body: JSON.stringify(buildTtsRequest(clean)),
+      body: JSON.stringify(buildTtsRequest(clean, voice)),
       signal: ctrl.signal
     });
     if (myGen !== generation) return null;
@@ -594,7 +742,7 @@ async function playWithAudioContext(ctx, entry, myGen) {
   }
 }
 
-async function playWithAudioElement(entry, myGen, clean) {
+async function playWithAudioElement(entry, myGen, clean, voice) {
   const AudioCtor = audioElementCtor();
   if (!AudioCtor || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
     throw new Error('no-audio-element');
@@ -617,7 +765,7 @@ async function playWithAudioElement(entry, myGen, clean) {
     if (!playSettled || myGen !== generation) return;
     if (activeAudio === audio) activeAudio = null;
     revokeActiveObjectUrl();
-    audioCache.delete(cacheKey(clean));
+    audioCache.delete(cacheKey(clean, voice));
     queueUtterance(clean, myGen);
   };
   try {
@@ -632,7 +780,7 @@ async function playWithAudioElement(entry, myGen, clean) {
   if (myGen !== generation) stopAudioElement();
 }
 
-async function playGeminiAudio(entry, myGen, clean) {
+async function playGeminiAudio(entry, myGen, clean, voice) {
   const ctx = audioContextCtor() ? ensureAudioContext() : null;
   if (ctx && typeof ctx.decodeAudioData === 'function') {
     try {
@@ -642,15 +790,16 @@ async function playGeminiAudio(entry, myGen, clean) {
       if (myGen !== generation || isAbortError(err)) return;
     }
   }
-  await playWithAudioElement(entry, myGen, clean);
+  await playWithAudioElement(entry, myGen, clean, voice);
 }
 
 async function speakWithGemini(clean, apiKey, myGen) {
-  const key = cacheKey(clean);
+  const voice = readSavedTtsVoice();
+  const key = cacheKey(clean, voice);
   try {
     let entry = audioCache.get(key) || null;
     if (!entry) {
-      entry = await requestGeminiAudio(clean, apiKey, myGen);
+      entry = await requestGeminiAudio(clean, apiKey, myGen, voice);
       if (myGen !== generation) return;
       if (entry) rememberAudio(key, entry);
     }
@@ -659,7 +808,7 @@ async function speakWithGemini(clean, apiKey, myGen) {
       queueUtterance(clean, myGen);
       return;
     }
-    await playGeminiAudio(entry, myGen, clean);
+    await playGeminiAudio(entry, myGen, clean, voice);
   } catch (err) {
     if (myGen !== generation || isAbortError(err)) return;
     audioCache.delete(key);
@@ -700,6 +849,20 @@ export function preparePracticeSpeech(text) {
 
 function settled(result) {
   return { pending: Promise.resolve(), ...result };
+}
+
+/**
+ * Hear the selected Gemini voice once. A second tap while that sample
+ * is still playing stops it. Never runs unless something calls it.
+ */
+export function previewSelectedVoice() {
+  const sample = GEMINI_TTS_PREVIEW_TEXT;
+  if (speaking && normalizeSpeakText(activeText) === sample) {
+    stopSpeak();
+    return settled({ ok: true, speaking: false, reason: 'stopped' });
+  }
+  if (speaking) stopSpeak();
+  return toggleSpeak(sample);
 }
 
 export function toggleSpeak(text) {
@@ -765,12 +928,30 @@ export function toggleSpeak(text) {
   return { ok: true, speaking: true, reason: 'started', pending };
 }
 
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export function speakControlHtml({ buttonId, noteId }) {
   const btn = String(buttonId || 'btnSpeak').replace(/[^A-Za-z0-9_-]/g, '') || 'btnSpeak';
   const note = String(noteId || 'speakNote').replace(/[^A-Za-z0-9_-]/g, '') || 'speakNote';
+  const selected = readSavedTtsVoice();
+  const options = GEMINI_TTS_VOICES.map((voice) => {
+    const picked = voice.name === selected ? ' selected' : '';
+    return `<option value="${escapeHtml(voice.name)}"${picked}>${escapeHtml(voice.name)} · ${escapeHtml(voice.trait)}</option>`;
+  }).join('');
   return `
     <div class="speak-row">
       <button type="button" class="btn btn-speak" id="${btn}" aria-pressed="false" aria-label="讀出呢句英文">🔊 讀音</button>
+      <div class="speak-voice-row">
+        <span class="voice-pick-kicker" id="${btn}VoiceLabel">聲線</span>
+        <select class="voice-select" id="${btn}Voice" aria-labelledby="${btn}VoiceLabel">${options}</select>
+        <button type="button" class="btn btn-voice-preview" data-voice-preview="1" aria-pressed="false" aria-label="試聽所選聲線">試聲</button>
+      </div>
       <p class="speak-note" id="${note}" hidden></p>
     </div>
   `;
@@ -781,6 +962,7 @@ export function mountSpeakButton(button, { getText, noteEl } = {}) {
   mountedGetText = typeof getText === 'function' ? getText : (() => '');
   mountedNote = noteEl || null;
   if (!button) return;
+  bindVoicePicker(button);
 
   if (!isSpeechSupported() && !readSavedGeminiApiKey()) {
     button.disabled = true;

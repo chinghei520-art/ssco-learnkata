@@ -8,6 +8,7 @@ import {
   normalizeAnkiDeck,
   normalizeAnkiSchedule
 } from './anki.js';
+import { normalizeGeminiTtsVoice } from './speech.js';
 
 // auth-sync.js
 // 雙模式架構：
@@ -375,47 +376,96 @@ export async function saveVocabItemsToCloud(user, items) {
 
 
 const STORAGE_AI_CONFIG_KEY = 'ssco-learnkata-ai-cfg-v1';
+const DEFAULT_AI_MODEL = 'gemini-3.5-flash-lite';
 
-export async function loadAiConfig(user) {
-  let localCfg = { apiKey: '', model: 'gemini-3.5-flash-lite', updatedAt: '' };
+function readRawAiConfig() {
   try {
     const raw = localStorage.getItem(STORAGE_AI_CONFIG_KEY);
-    if (raw) localCfg = { ...localCfg, ...JSON.parse(raw) };
-  } catch (_) {}
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
 
-  if (!isPrivateCloudConfigured() || !user) return localCfg;
+/** Fields stored on this device and on users/{uid}/learnkata_progress/ai_config. */
+export function aiConfigDocument(cfg) {
+  return {
+    apiKey: cfg.apiKey,
+    model: cfg.model,
+    ttsVoice: cfg.ttsVoice,
+    updatedAt: cfg.updatedAt
+  };
+}
+
+export function normalizeStoredAiConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const model = typeof src.model === 'string' && src.model.trim() ? src.model.trim() : DEFAULT_AI_MODEL;
+  const storedVoice = typeof src.ttsVoice === 'string' ? src.ttsVoice.trim() : '';
+  return {
+    apiKey: typeof src.apiKey === 'string' ? src.apiKey.trim() : '',
+    model,
+    ttsVoice: normalizeGeminiTtsVoice(storedVoice),
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : '',
+    ttsVoiceSet: storedVoice.length > 0
+  };
+}
+
+/**
+ * Same private document as the saved Gemini key.
+ * A newer updatedAt wins. Push only when this device has something to store
+ * (a key, or a voice the user actually saved) and the cloud copy is missing
+ * or older. Does not add Firestore fields beyond that one document.
+ */
+export function resolveAiConfigSync(localRaw, remoteRaw, remoteExists) {
+  const localCfg = normalizeStoredAiConfig(localRaw);
+  if (remoteExists) {
+    const remoteCfg = normalizeStoredAiConfig(remoteRaw);
+    const remoteWins = Boolean(
+      remoteCfg.updatedAt && (!localCfg.updatedAt || remoteCfg.updatedAt >= localCfg.updatedAt)
+    );
+    if (remoteWins) return { config: aiConfigDocument(remoteCfg), push: false };
+  }
+  const push = Boolean(localCfg.updatedAt && (localCfg.apiKey || localCfg.ttsVoiceSet));
+  return { config: aiConfigDocument(localCfg), push };
+}
+
+export async function loadAiConfig(user) {
+  const localRaw = readRawAiConfig();
+  const localDoc = aiConfigDocument(normalizeStoredAiConfig(localRaw));
+  if (!isPrivateCloudConfigured() || !user) return localDoc;
 
   try {
     const { db, fsMod } = await ensureFirebase();
     const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_progress', 'ai_config');
     const snap = await fsMod.getDoc(ref);
-    if (snap.exists()) {
-      const remote = snap.data() || {};
-      if (remote.updatedAt && (!localCfg.updatedAt || remote.updatedAt >= localCfg.updatedAt)) {
-        const merged = {
-          apiKey: remote.apiKey || '',
-          model: remote.model || 'gemini-3.5-flash-lite',
-          updatedAt: remote.updatedAt || ''
-        };
-        localStorage.setItem(STORAGE_AI_CONFIG_KEY, JSON.stringify(merged));
-        return merged;
-      }
+    const remoteExists = Boolean(snap.exists());
+    const decision = resolveAiConfigSync(localRaw, remoteExists ? (snap.data() || {}) : null, remoteExists);
+    if (remoteExists || decision.push) {
+      localStorage.setItem(STORAGE_AI_CONFIG_KEY, JSON.stringify(decision.config));
     }
-    if (localCfg.apiKey && localCfg.updatedAt) {
-      await fsMod.setDoc(ref, localCfg);
-    }
+    if (decision.push) await fsMod.setDoc(ref, decision.config);
+    return decision.config;
   } catch (err) {
     console.warn('AI config cloud sync skipped:', err);
   }
-  return localCfg;
+  return localDoc;
 }
 
-export async function saveAiConfig(user, { apiKey, model = 'gemini-3.5-flash-lite' }) {
-  const payload = {
-    apiKey: String(apiKey || '').trim(),
-    model: String(model || 'gemini-3.5-flash-lite').trim(),
+export async function saveAiConfig(user, fields = {}) {
+  const current = normalizeStoredAiConfig(readRawAiConfig());
+  const apiKey = fields.apiKey === undefined ? current.apiKey : String(fields.apiKey || '').trim();
+  const model = fields.model === undefined
+    ? current.model
+    : (String(fields.model || '').trim() || DEFAULT_AI_MODEL);
+  const ttsVoice = fields.ttsVoice === undefined ? current.ttsVoice : fields.ttsVoice;
+  const payload = aiConfigDocument(normalizeStoredAiConfig({
+    apiKey,
+    model,
+    ttsVoice,
     updatedAt: new Date().toISOString()
-  };
+  }));
   localStorage.setItem(STORAGE_AI_CONFIG_KEY, JSON.stringify(payload));
   if (!isPrivateCloudConfigured() || !user) return payload;
   const { db, fsMod } = await ensureFirebase();

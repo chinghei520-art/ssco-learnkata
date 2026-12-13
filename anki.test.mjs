@@ -317,10 +317,10 @@ test('interval labels use minutes and days', () => {
   assert.equal(formatInterval(8 * 86400000), '8天');
 });
 
-test('shell cache moves past v13 and keeps the anki modules', () => {
+test('shell cache moves past v14 and keeps the anki modules', () => {
   const sw = fs.readFileSync(new URL('./sw.js', import.meta.url), 'utf8');
-  assert.match(sw, /ssco-learnkata-v14/);
-  assert.doesNotMatch(sw, /ssco-learnkata-v13/);
+  assert.match(sw, /ssco-learnkata-v15/);
+  assert.doesNotMatch(sw, /ssco-learnkata-v14/);
   assert.match(sw, /\.\/anki\.js/);
   assert.match(sw, /\.\/anki-tab\.js/);
   const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
@@ -332,6 +332,15 @@ test('shell cache moves past v13 and keeps the anki modules', () => {
   assert.match(html, /抽測\/錯題/);
   assert.match(html, /戰報\/雲/);
   assert.match(html, /翻卡/);
+  assert.match(html, /<h1>My Learning Tool<\/h1>/);
+  assert.match(html, /apple-mobile-web-app-title" content="My Learning Tool"/);
+  assert.match(html, /<title>My Learning Tool/);
+  const manifest = JSON.parse(fs.readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.name, 'My Learning Tool');
+  assert.equal(manifest.short_name, 'My Learning Tool');
+  const app = fs.readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.match(app, /My Learning Tool 戰報/);
+  assert.match(app, /My Learning Tool 綜合戰報/);
   const rules = fs.readFileSync(new URL('./firestore.rules', import.meta.url), 'utf8');
   assert.match(rules, /learnkata_packs\/\{packId\}/);
   assert.match(rules, /learnkata_progress\/\{docId\}/);
