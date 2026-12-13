@@ -1,3 +1,14 @@
+import {
+  ankiDeckSignature,
+  ankiScheduleSignature,
+  emptyAnkiDeck,
+  emptyAnkiSchedule,
+  mergeAnkiDecks,
+  mergeAnkiSchedules,
+  normalizeAnkiDeck,
+  normalizeAnkiSchedule
+} from './anki.js';
+
 // auth-sync.js
 // 雙模式架構：
 // 1. 本機 MVP 模式（未設 window.FIREBASE_CONFIG）：直接載入本機 ./data/pack-mvp.json 及 ./data/sentences-pack.json，進度存 localStorage。
@@ -411,4 +422,140 @@ export async function saveAiConfig(user, { apiKey, model = 'gemini-3.5-flash-lit
   const ref = fsMod.doc(db, 'users', user.uid, 'learnkata_progress', 'ai_config');
   await fsMod.setDoc(ref, payload);
   return payload;
+}
+
+const STORAGE_ANKI_DECK_KEY = 'ssco-learnkata-anki-deck-v1';
+const STORAGE_ANKI_SCHED_KEY = 'ssco-learnkata-anki-schedule-v1';
+
+function readStored(key, normalize, empty) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return empty();
+    return normalize(JSON.parse(raw));
+  } catch (_) {
+    return empty();
+  }
+}
+
+function writeStored(key, value) {
+  localStorage.setItem(key, JSON.stringify(value));
+}
+
+async function ankiDoc(user, collection, id) {
+  const { db, fsMod } = await ensureFirebase();
+  return {
+    fsMod,
+    ref: fsMod.doc(db, 'users', user.uid, collection, id)
+  };
+}
+
+export async function loadAnkiDeck(user) {
+  const local = readStored(STORAGE_ANKI_DECK_KEY, normalizeAnkiDeck, emptyAnkiDeck);
+  if (!isPrivateCloudConfigured()) {
+    return { deck: local, source: local.cards.length || local.updatedAt ? 'local' : 'empty-local' };
+  }
+  if (!user) return { deck: local, source: 'auth-required' };
+  try {
+    const { fsMod, ref } = await ankiDoc(user, 'learnkata_packs', 'anki');
+    const snap = await fsMod.getDoc(ref);
+    if (snap.exists()) {
+      const remote = normalizeAnkiDeck(snap.data());
+      const localNewer = Boolean(local.updatedAt && (!remote.updatedAt || local.updatedAt > remote.updatedAt));
+      const merged = localNewer ? mergeAnkiDecks(remote, local) : mergeAnkiDecks(local, remote);
+      if (ankiDeckSignature(merged) !== ankiDeckSignature(remote)) {
+        merged.updatedAt = new Date().toISOString();
+        try {
+          await fsMod.setDoc(ref, merged);
+        } catch (err) {
+          console.warn('Anki deck cloud merge skipped', err);
+        }
+      } else {
+        merged.updatedAt = remote.updatedAt || merged.updatedAt;
+      }
+      writeStored(STORAGE_ANKI_DECK_KEY, merged);
+      return { deck: merged, source: 'firestore' };
+    }
+    if (local.cards.length || local.updatedAt) {
+      try {
+        await fsMod.setDoc(ref, local);
+      } catch (err) {
+        console.warn('Anki deck upload skipped', err);
+      }
+      return { deck: local, source: 'offline-cache' };
+    }
+  } catch (err) {
+    console.warn('Anki deck fetch failed', err);
+    return { deck: local, source: local.cards.length ? 'offline-cache' : 'empty-cloud' };
+  }
+  return { deck: local, source: 'empty-cloud' };
+}
+
+export async function saveAnkiDeck(user, deck) {
+  const clean = normalizeAnkiDeck(deck);
+  if (!clean.updatedAt) clean.updatedAt = new Date().toISOString();
+  writeStored(STORAGE_ANKI_DECK_KEY, clean);
+  if (!isPrivateCloudConfigured() || !user) return { deck: clean, cloud: 'skipped' };
+  try {
+    const { fsMod, ref } = await ankiDoc(user, 'learnkata_packs', 'anki');
+    await fsMod.setDoc(ref, clean);
+    return { deck: clean, cloud: 'saved' };
+  } catch (err) {
+    console.warn('Anki deck cloud save failed', err);
+    return { deck: clean, cloud: 'failed' };
+  }
+}
+
+export async function loadAnkiSchedule(user) {
+  const local = readStored(STORAGE_ANKI_SCHED_KEY, normalizeAnkiSchedule, emptyAnkiSchedule);
+  if (!isPrivateCloudConfigured()) {
+    return { schedule: local, source: local.entries.length || local.updatedAt ? 'local' : 'empty-local' };
+  }
+  if (!user) return { schedule: local, source: 'auth-required' };
+  try {
+    const { fsMod, ref } = await ankiDoc(user, 'learnkata_progress', 'anki');
+    const snap = await fsMod.getDoc(ref);
+    if (snap.exists()) {
+      const remote = normalizeAnkiSchedule(snap.data());
+      const merged = mergeAnkiSchedules(local, remote);
+      if (ankiScheduleSignature(merged) !== ankiScheduleSignature(remote)) {
+        merged.updatedAt = new Date().toISOString();
+        try {
+          await fsMod.setDoc(ref, merged);
+        } catch (err) {
+          console.warn('Anki schedule cloud merge skipped', err);
+        }
+      } else {
+        merged.updatedAt = remote.updatedAt || merged.updatedAt;
+      }
+      writeStored(STORAGE_ANKI_SCHED_KEY, merged);
+      return { schedule: merged, source: 'firestore' };
+    }
+    if (local.entries.length || local.updatedAt) {
+      try {
+        await fsMod.setDoc(ref, local);
+      } catch (err) {
+        console.warn('Anki schedule upload skipped', err);
+      }
+      return { schedule: local, source: 'offline-cache' };
+    }
+  } catch (err) {
+    console.warn('Anki schedule fetch failed', err);
+    return { schedule: local, source: local.entries.length ? 'offline-cache' : 'empty-cloud' };
+  }
+  return { schedule: local, source: 'empty-cloud' };
+}
+
+export async function saveAnkiSchedule(user, schedule) {
+  const clean = normalizeAnkiSchedule(schedule);
+  if (!clean.updatedAt) clean.updatedAt = new Date().toISOString();
+  writeStored(STORAGE_ANKI_SCHED_KEY, clean);
+  if (!isPrivateCloudConfigured() || !user) return { schedule: clean, cloud: 'skipped' };
+  try {
+    const { fsMod, ref } = await ankiDoc(user, 'learnkata_progress', 'anki');
+    await fsMod.setDoc(ref, clean);
+    return { schedule: clean, cloud: 'saved' };
+  } catch (err) {
+    console.warn('Anki schedule cloud save failed', err);
+    return { schedule: clean, cloud: 'failed' };
+  }
 }
