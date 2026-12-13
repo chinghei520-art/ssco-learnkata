@@ -1,6 +1,6 @@
 {
-  "name": "WI Learning Tool",
-  "short_name": "WI Learning",
+  "name": "My Learning Tool",
+  "short_name": "My Learning Tool",
   "description": "SSCO 晉升備考：概念速覽卡、決策對比表與 Stage 1 MCQ 闖關",
   "start_url": "./index.html",
   "display": "standalone",

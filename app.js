@@ -280,7 +280,7 @@ function buildTrainerReport() {
   const vst = getVocabTodayStats();
 
   const lines = [
-    `[WI Learning Tool 戰報 | ${formatHkt()} HKT]`,
+    `[My Learning Tool 戰報 | ${formatHkt()} HKT]`,
     `生字 FSRS：今日 ${vst.correct}/${vst.total} (${vst.rate}%)｜合併歷史 ${vst.allCount} 筆｜現役 ${getVocabItems().length} 卡`,
     `WI 題庫：${state.pack ? `${state.pack.packName} (${mods.length} 單元 / ${getAllMcqs().length} 題)` : '未載入'}`,
     `累計 MCQ：${state.progress.totalCorrect}/${state.progress.totalAttempts} (${acc}%)｜錯題本剩餘：${state.progress.wrongIds.length} 題`,
@@ -1352,7 +1352,7 @@ async function renderReportTab() {
     </div>
 
     <div class="hero-card">
-      <p class="hero-title">📋 WI Learning Tool 綜合戰報（MCQ ＋ 背句打字）</p>
+      <p class="hero-title">📋 My Learning Tool 綜合戰報（MCQ ＋ 背句打字）</p>
       <p class="hero-desc">做完 WI MCQ 闖關或背句打字後可複製貼入對話。</p>
       <textarea class="report-box" id="reportArea" readonly>${escapeHtml(reportText)}</textarea>
       <button class="btn btn-secondary" style="width:100%;" id="btnCopyReport">複製綜合戰報</button>
