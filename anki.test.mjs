@@ -317,10 +317,10 @@ test('interval labels use minutes and days', () => {
   assert.equal(formatInterval(8 * 86400000), '8天');
 });
 
-test('shell cache moves past v12 and keeps the anki modules', () => {
+test('shell cache moves past v13 and keeps the anki modules', () => {
   const sw = fs.readFileSync(new URL('./sw.js', import.meta.url), 'utf8');
-  assert.match(sw, /ssco-learnkata-v13/);
-  assert.doesNotMatch(sw, /ssco-learnkata-v12/);
+  assert.match(sw, /ssco-learnkata-v14/);
+  assert.doesNotMatch(sw, /ssco-learnkata-v13/);
   assert.match(sw, /\.\/anki\.js/);
   assert.match(sw, /\.\/anki-tab\.js/);
   const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');

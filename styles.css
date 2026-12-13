@@ -992,7 +992,7 @@ tr:last-child td {
   }
 }
 
-/* Read-aloud (Web Speech) — shared by 生字熱身 and 背句打字 */
+/* Read-aloud — shared by 生字熱身 and 背句打字 */
 .speak-row {
   display: flex;
   flex-direction: column;
