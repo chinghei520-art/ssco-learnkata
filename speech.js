@@ -1,11 +1,19 @@
 // speech.js
 // Shared read-aloud for 生字熱身 and 背句打字.
-// Uses the browser Web Speech API only (speechSynthesis). No network TTS,
-// no pre-recorded audio. Voice quality still depends on what the device exposes.
+//
+// If the Gemini API key already saved on 戰報/雲 is present, speak with
+// Gemini TTS. That key lives in localStorage `ssco-learnkata-ai-cfg-v1`
+// (and is synced privately to Firestore by auth-sync.js). There is no
+// second key field. If the key is missing, or the TTS request fails,
+// fall back to the browser Web Speech voice.
+//
+// Generated audio is cached in memory for this page session only.
+// Nothing is written to disk and nothing is uploaded.
 //
 // UX: one control. The first tap speaks. Tapping again while speech is
-// in progress stops it and does not restart. Changing card / chunk / tab
-// stops playback. Nothing autoplays — speak() runs only from the click.
+// in progress — including while a TTS request is still in flight — stops
+// it and does not restart. Changing card / chunk / tab stops playback.
+// Nothing autoplays — speak() runs only from the click.
 
 const GLUE_PUNCT = /^[.,;:!?…'"“”‘’]+$/;
 const UNAVAILABLE_NOTE = '呢部瀏覽器未支援讀音（Speech）。請改用 Safari 或 Chrome。';
@@ -18,6 +26,24 @@ const UNAVAILABLE_NOTE = '呢部瀏覽器未支援讀音（Speech）。請改用
  * or cartoonish.
  */
 export const SPEAK_RATE = 0.86;
+
+/**
+ * Gemini 3.8 Flash-Lite TTS on generativelanguage.googleapis.com v1beta.
+ * Confirmed in the Gemini speech guide (Dec 2026): this is the model
+ * recommended for read-aloud, and it accepts a Gemini API key.
+ * `gemini-3.8-flash-tts` is the higher-fidelity sibling; same request shape.
+ */
+export const GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+
+/**
+ * Prebuilt voice labeled "Clear" in the Gemini TTS voice list.
+ * languageCode en-US keeps operational English practice in a clear US accent.
+ */
+export const GEMINI_TTS_VOICE = 'Iapetus';
+
+const GEMINI_TTS_STYLE = 'clear and steady';
+const AI_CONFIG_STORAGE_KEY = 'ssco-learnkata-ai-cfg-v1';
+const AUDIO_CACHE_LIMIT = 40;
 
 /** Highest quality tier. Beats Premium in every English accent. */
 const NEURAL_MARK = /neural|natural|wave[\s-]?net|\bstudio\b|\bsiri\b/;
@@ -41,6 +67,14 @@ let mountedBtn = null;
 let mountedGetText = null;
 let mountedNote = null;
 let typingEl = null;
+let activeAbort = null;
+let activeAudio = null;
+let activeSource = null;
+let activeObjectUrl = '';
+let sharedAudioCtx = null;
+let sharedAudioCtxCtor = null;
+/** @type {Map<string, {bytes: Uint8Array, mime: string}>} */
+const audioCache = new Map();
 
 function pageWindow() {
   if (typeof window !== 'undefined') return window;
@@ -218,8 +252,426 @@ function paint() {
   button.textContent = on ? '停止' : '🔊 讀音';
 }
 
+function storageCandidates() {
+  const stores = [];
+  const win = pageWindow();
+  if (win && win.localStorage) stores.push(win.localStorage);
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage && !stores.includes(localStorage)) {
+      stores.push(localStorage);
+    }
+  } catch (_) {}
+  try {
+    if (typeof globalThis !== 'undefined' && globalThis.localStorage && !stores.includes(globalThis.localStorage)) {
+      stores.push(globalThis.localStorage);
+    }
+  } catch (_) {}
+  return stores;
+}
+
+/** Gemini API key already saved for 戰報/雲. Empty string when unset. Never logged. */
+export function readSavedGeminiApiKey() {
+  for (const store of storageCandidates()) {
+    try {
+      const raw = store.getItem(AI_CONFIG_STORAGE_KEY);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const key = parsed && typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+      if (key) return key;
+    } catch (_) {}
+  }
+  return '';
+}
+
+function cacheKey(text) {
+  return `${GEMINI_TTS_MODEL}\n${GEMINI_TTS_VOICE}\n${text}`;
+}
+
+function rememberAudio(key, entry) {
+  if (audioCache.has(key)) audioCache.delete(key);
+  audioCache.set(key, entry);
+  while (audioCache.size > AUDIO_CACHE_LIMIT) {
+    const oldest = audioCache.keys().next().value;
+    audioCache.delete(oldest);
+  }
+}
+
+function decodeBase64(b64) {
+  let clean = String(b64 || '').trim();
+  const comma = clean.indexOf(',');
+  if (clean.startsWith('data:') && comma !== -1) clean = clean.slice(comma + 1);
+  clean = clean.replace(/\s+/g, '');
+  if (!clean || typeof atob !== 'function') return new Uint8Array();
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function isWav(bytes) {
+  return bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45;
+}
+
+function pcm16leToWav(pcm, sampleRate) {
+  const rate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 24000;
+  const bytes = pcm instanceof Uint8Array ? pcm : new Uint8Array(0);
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const setStr = (offset, value) => {
+    for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+  };
+  setStr(0, 'RIFF');
+  view.setUint32(4, 36 + bytes.length, true);
+  setStr(8, 'WAVE');
+  setStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  setStr(36, 'data');
+  view.setUint32(40, bytes.length, true);
+  const out = new Uint8Array(44 + bytes.length);
+  out.set(new Uint8Array(header), 0);
+  out.set(bytes, 44);
+  return out;
+}
+
+function toPlayableWav(bytes, mime) {
+  const label = String(mime || '').toLowerCase();
+  if (label.includes('wav') || isWav(bytes)) return { bytes, mime: 'audio/wav' };
+  if (label.includes('l16') || label.includes('pcm') || label.includes('raw') || label.includes('linear16')) {
+    const rate = /rate=(\d+)/.exec(label);
+    const sampleRate = rate ? Number(rate[1]) : 24000;
+    return { bytes: pcm16leToWav(bytes, sampleRate), mime: 'audio/wav' };
+  }
+  return { bytes, mime: label.includes('/') ? label : 'audio/wav' };
+}
+
+function extractInlineAudio(data) {
+  const parts = data
+    && data.candidates
+    && data.candidates[0]
+    && data.candidates[0].content
+    && data.candidates[0].content.parts;
+  if (!Array.isArray(parts)) return null;
+  for (const part of parts) {
+    const inline = part && (part.inlineData || part.inline_data);
+    if (inline && inline.data) {
+      return {
+        base64: inline.data,
+        mime: inline.mimeType || inline.mime_type || ''
+      };
+    }
+  }
+  return null;
+}
+
+function buildTtsRequest(text) {
+  return {
+    contents: [{
+      role: 'user',
+      parts: [{
+        text,
+        speechMetadata: { style: GEMINI_TTS_STYLE }
+      }]
+    }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        languageCode: 'en-US',
+        voiceConfig: {
+          prebuiltVoiceConfig: { voiceName: GEMINI_TTS_VOICE }
+        }
+      }
+    }
+  };
+}
+
+function abortGeminiRequest() {
+  const ctrl = activeAbort;
+  activeAbort = null;
+  if (!ctrl) return;
+  try { ctrl.abort(); } catch (_) {}
+}
+
+function revokeActiveObjectUrl() {
+  if (!activeObjectUrl) return;
+  const url = activeObjectUrl;
+  activeObjectUrl = '';
+  try { URL.revokeObjectURL(url); } catch (_) {}
+}
+
+function stopAudioElement() {
+  const audio = activeAudio;
+  activeAudio = null;
+  if (!audio) return;
+  try { audio.pause(); } catch (_) {}
+  try { audio.currentTime = 0; } catch (_) {}
+  revokeActiveObjectUrl();
+}
+
+function stopAudioSource() {
+  const source = activeSource;
+  activeSource = null;
+  if (!source) return;
+  try { source.stop(); } catch (_) {}
+  try { source.disconnect(); } catch (_) {}
+}
+
+function audioContextCtor() {
+  const win = pageWindow();
+  if (win && typeof win.AudioContext === 'function') return win.AudioContext;
+  if (win && typeof win.webkitAudioContext === 'function') return win.webkitAudioContext;
+  if (typeof AudioContext === 'function') return AudioContext;
+  if (typeof globalThis !== 'undefined' && typeof globalThis.AudioContext === 'function') return globalThis.AudioContext;
+  if (typeof globalThis !== 'undefined' && typeof globalThis.webkitAudioContext === 'function') return globalThis.webkitAudioContext;
+  return null;
+}
+
+/**
+ * Create or resume an AudioContext during the tap, before any await.
+ * iOS Safari will not start audio that is first requested after the
+ * network round-trip; resuming here keeps the gesture.
+ */
+function ensureAudioContext() {
+  const Ctor = audioContextCtor();
+  if (!Ctor) return null;
+  if (!sharedAudioCtx || sharedAudioCtxCtor !== Ctor || sharedAudioCtx.state === 'closed') {
+    try {
+      sharedAudioCtx = new Ctor();
+      sharedAudioCtxCtor = Ctor;
+    } catch (_) {
+      sharedAudioCtx = null;
+      sharedAudioCtxCtor = null;
+      return null;
+    }
+  }
+  if (sharedAudioCtx.state === 'suspended' && typeof sharedAudioCtx.resume === 'function') {
+    try {
+      const pending = sharedAudioCtx.resume();
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch (_) {}
+  }
+  return sharedAudioCtx;
+}
+
+function audioElementCtor() {
+  const win = pageWindow();
+  if (win && typeof win.Audio === 'function') return win.Audio;
+  if (typeof Audio === 'function') return Audio;
+  if (typeof globalThis !== 'undefined' && typeof globalThis.Audio === 'function') return globalThis.Audio;
+  return null;
+}
+
+function isAbortError(err) {
+  if (!err) return false;
+  if (err.name === 'AbortError') return true;
+  return /aborted/i.test(String(err.message || ''));
+}
+
+function finishPlayback(myGen, errName) {
+  if (myGen !== generation) return;
+  speaking = false;
+  activeText = '';
+  if (errName && errName !== 'interrupted' && errName !== 'canceled' && errName !== 'cancelled') {
+    showNote('讀音未能播出。請再撳一次，或檢查個瀏覽器有冇靜音。');
+  }
+  paint();
+}
+
+function failPlayback(myGen, reason) {
+  if (myGen !== generation) return;
+  speaking = false;
+  activeText = '';
+  if (reason === 'unsupported') showNote(UNAVAILABLE_NOTE);
+  else showNote('讀音未能播出。請再撳一次。');
+  paint();
+}
+
+function queueUtterance(clean, myGen) {
+  if (myGen !== generation) return { ok: false, speaking: false, reason: 'stopped' };
+  const Ctor = UtteranceCtor();
+  const engine = synth();
+  if (!Ctor || !engine) {
+    failPlayback(myGen, 'unsupported');
+    return { ok: false, speaking: false, reason: 'unsupported' };
+  }
+
+  let utterance;
+  try {
+    utterance = new Ctor(clean);
+  } catch (_) {
+    failPlayback(myGen, 'error');
+    return { ok: false, speaking: false, reason: 'error' };
+  }
+
+  const voice = pickEnglishVoice(safeVoices());
+  if (voice) {
+    utterance.voice = voice;
+    utterance.lang = /^en/i.test(voice.lang || '') ? voice.lang : 'en-US';
+  } else {
+    utterance.lang = 'en-US';
+  }
+  utterance.rate = SPEAK_RATE;
+  utterance.pitch = 1;
+  utterance.volume = 1;
+
+  speaking = true;
+  activeText = clean;
+  utterance.onend = () => finishPlayback(myGen, '');
+  utterance.onerror = (ev) => finishPlayback(myGen, ev && ev.error);
+
+  try {
+    engine.speak(utterance);
+  } catch (_) {
+    speaking = false;
+    activeText = '';
+    generation += 1;
+    showNote('讀音未能播出。請再撳一次。');
+    return { ok: false, speaking: false, reason: 'error' };
+  }
+  paint();
+  return { ok: true, speaking: true, reason: 'started' };
+}
+
+async function requestGeminiAudio(clean, apiKey, myGen) {
+  const ctrl = new AbortController();
+  activeAbort = ctrl;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_TTS_MODEL)}:generateContent`;
+  try {
+    const doFetch = globalThis.fetch;
+    const resp = await doFetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify(buildTtsRequest(clean)),
+      signal: ctrl.signal
+    });
+    if (myGen !== generation) return null;
+    const data = await resp.json().catch(() => ({}));
+    if (myGen !== generation || !resp.ok) return null;
+    const inline = extractInlineAudio(data);
+    if (!inline || !inline.base64) return null;
+    const raw = decodeBase64(inline.base64);
+    if (!raw.length) return null;
+    return toPlayableWav(raw, inline.mime);
+  } finally {
+    if (activeAbort === ctrl) activeAbort = null;
+  }
+}
+
+async function playWithAudioContext(ctx, entry, myGen) {
+  if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+    try { await ctx.resume(); } catch (_) {}
+  }
+  if (myGen !== generation) return;
+  const copy = entry.bytes.buffer.slice(
+    entry.bytes.byteOffset,
+    entry.bytes.byteOffset + entry.bytes.byteLength
+  );
+  const decoded = ctx.decodeAudioData(copy);
+  if (!decoded || typeof decoded.then !== 'function') throw new Error('decode-unsupported');
+  const audioBuffer = await decoded;
+  if (myGen !== generation) return;
+  const source = ctx.createBufferSource();
+  source.buffer = audioBuffer;
+  source.connect(ctx.destination);
+  source.onended = () => {
+    if (activeSource === source) activeSource = null;
+    finishPlayback(myGen, '');
+  };
+  activeSource = source;
+  source.start(0);
+  if (myGen !== generation) {
+    stopAudioSource();
+  }
+}
+
+async function playWithAudioElement(entry, myGen, clean) {
+  const AudioCtor = audioElementCtor();
+  if (!AudioCtor || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw new Error('no-audio-element');
+  }
+  if (myGen !== generation) return;
+  revokeActiveObjectUrl();
+  const blob = new Blob([entry.bytes], { type: entry.mime || 'audio/wav' });
+  const url = URL.createObjectURL(blob);
+  activeObjectUrl = url;
+  const audio = new AudioCtor(url);
+  activeAudio = audio;
+  let playSettled = false;
+  audio.onended = () => {
+    if (myGen !== generation) return;
+    if (activeAudio === audio) activeAudio = null;
+    revokeActiveObjectUrl();
+    finishPlayback(myGen, '');
+  };
+  audio.onerror = () => {
+    if (!playSettled || myGen !== generation) return;
+    if (activeAudio === audio) activeAudio = null;
+    revokeActiveObjectUrl();
+    audioCache.delete(cacheKey(clean));
+    queueUtterance(clean, myGen);
+  };
+  try {
+    const played = audio.play();
+    if (played && typeof played.then === 'function') await played;
+  } catch (err) {
+    if (activeAudio === audio) activeAudio = null;
+    revokeActiveObjectUrl();
+    throw err;
+  }
+  playSettled = true;
+  if (myGen !== generation) stopAudioElement();
+}
+
+async function playGeminiAudio(entry, myGen, clean) {
+  const ctx = audioContextCtor() ? ensureAudioContext() : null;
+  if (ctx && typeof ctx.decodeAudioData === 'function') {
+    try {
+      await playWithAudioContext(ctx, entry, myGen);
+      return;
+    } catch (err) {
+      if (myGen !== generation || isAbortError(err)) return;
+    }
+  }
+  await playWithAudioElement(entry, myGen, clean);
+}
+
+async function speakWithGemini(clean, apiKey, myGen) {
+  const key = cacheKey(clean);
+  try {
+    let entry = audioCache.get(key) || null;
+    if (!entry) {
+      entry = await requestGeminiAudio(clean, apiKey, myGen);
+      if (myGen !== generation) return;
+      if (entry) rememberAudio(key, entry);
+    }
+    if (myGen !== generation) return;
+    if (!entry) {
+      queueUtterance(clean, myGen);
+      return;
+    }
+    await playGeminiAudio(entry, myGen, clean);
+  } catch (err) {
+    if (myGen !== generation || isAbortError(err)) return;
+    audioCache.delete(key);
+    queueUtterance(clean, myGen);
+  }
+}
+
 export function stopSpeak() {
   generation += 1;
+  abortGeminiRequest();
+  stopAudioSource();
+  stopAudioElement();
   const engine = synth();
   const synthBusy = !!(engine && (engine.speaking || engine.pending));
   const shouldCancel = speaking || synthBusy;
@@ -246,67 +698,71 @@ export function preparePracticeSpeech(text) {
   if (speaking && next !== activeText) stopSpeak();
 }
 
+function settled(result) {
+  return { pending: Promise.resolve(), ...result };
+}
+
 export function toggleSpeak(text) {
-  if (!isSpeechSupported()) {
-    return { ok: false, speaking: false, reason: 'unsupported' };
-  }
   if (speakTapAction(speaking) === 'stop') {
     stopSpeak();
-    return { ok: true, speaking: false, reason: 'stopped' };
+    return settled({ ok: true, speaking: false, reason: 'stopped' });
+  }
+
+  const apiKey = readSavedGeminiApiKey();
+  if (!apiKey && !isSpeechSupported()) {
+    return settled({ ok: false, speaking: false, reason: 'unsupported' });
   }
 
   const clean = normalizeSpeakText(text);
-  if (!clean) return { ok: false, speaking: false, reason: 'empty' };
+  if (!clean) return settled({ ok: false, speaking: false, reason: 'empty' });
 
-  const Ctor = UtteranceCtor();
-  const engine = synth();
-  if (!Ctor || !engine) return { ok: false, speaking: false, reason: 'unsupported' };
+  if (!apiKey) {
+    const Ctor = UtteranceCtor();
+    const engine = synth();
+    if (!Ctor || !engine) return settled({ ok: false, speaking: false, reason: 'unsupported' });
+    let utterance;
+    try {
+      utterance = new Ctor(clean);
+    } catch (_) {
+      return settled({ ok: false, speaking: false, reason: 'error' });
+    }
+    const voice = pickEnglishVoice(safeVoices());
+    if (voice) {
+      utterance.voice = voice;
+      utterance.lang = /^en/i.test(voice.lang || '') ? voice.lang : 'en-US';
+    } else {
+      utterance.lang = 'en-US';
+    }
+    utterance.rate = SPEAK_RATE;
+    utterance.pitch = 1;
+    utterance.volume = 1;
 
-  let utterance;
-  try {
-    utterance = new Ctor(clean);
-  } catch (_) {
-    return { ok: false, speaking: false, reason: 'error' };
+    generation += 1;
+    const myGen = generation;
+    speaking = true;
+    activeText = clean;
+    utterance.onend = () => finishPlayback(myGen, '');
+    utterance.onerror = (ev) => finishPlayback(myGen, ev && ev.error);
+    try {
+      engine.speak(utterance);
+    } catch (_) {
+      speaking = false;
+      activeText = '';
+      generation += 1;
+      return settled({ ok: false, speaking: false, reason: 'error' });
+    }
+    paint();
+    return settled({ ok: true, speaking: true, reason: 'started' });
   }
-
-  const voice = pickEnglishVoice(safeVoices());
-  if (voice) {
-    utterance.voice = voice;
-    utterance.lang = /^en/i.test(voice.lang || '') ? voice.lang : 'en-US';
-  } else {
-    utterance.lang = 'en-US';
-  }
-  utterance.rate = SPEAK_RATE;
-  utterance.pitch = 1;
-  utterance.volume = 1;
 
   generation += 1;
   const myGen = generation;
   speaking = true;
   activeText = clean;
-
-  const finish = (errName) => {
-    if (myGen !== generation) return;
-    speaking = false;
-    activeText = '';
-    if (errName && errName !== 'interrupted' && errName !== 'canceled' && errName !== 'cancelled') {
-      showNote('讀音未能播出。請再撳一次，或檢查個瀏覽器有冇靜音。');
-    }
-    paint();
-  };
-  utterance.onend = () => finish('');
-  utterance.onerror = (ev) => finish(ev && ev.error);
-
-  try {
-    engine.speak(utterance);
-  } catch (_) {
-    speaking = false;
-    activeText = '';
-    generation += 1;
-    return { ok: false, speaking: false, reason: 'error' };
-  }
+  ensureAudioContext();
   paint();
-  return { ok: true, speaking: true, reason: 'started' };
+  const pending = speakWithGemini(clean, apiKey, myGen);
+  return { ok: true, speaking: true, reason: 'started', pending };
 }
 
 export function speakControlHtml({ buttonId, noteId }) {
@@ -326,7 +782,7 @@ export function mountSpeakButton(button, { getText, noteEl } = {}) {
   mountedNote = noteEl || null;
   if (!button) return;
 
-  if (!isSpeechSupported()) {
+  if (!isSpeechSupported() && !readSavedGeminiApiKey()) {
     button.disabled = true;
     button.setAttribute('aria-disabled', 'true');
     button.textContent = '🔊 讀音';
